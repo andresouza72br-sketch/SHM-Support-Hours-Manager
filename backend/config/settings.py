@@ -9,11 +9,26 @@ load_dotenv(BASE_DIR / ".env")
 load_dotenv(BASE_DIR.parent / ".env")
 load_dotenv()
 
-SECRET_KEY = os.getenv("SECRET_KEY", "django-insecure-shm-production-ready-super-secret-key-2026")
+_DEFAULT_INSECURE_SECRET_KEY = "django-insecure-shm-production-ready-super-secret-key-2026"
 
 DEBUG = os.getenv("DEBUG", "True").lower() in ("true", "1", "yes")
 
-ALLOWED_HOSTS = os.getenv("ALLOWED_HOSTS", "*").split(",")
+SECRET_KEY = os.getenv("SECRET_KEY", _DEFAULT_INSECURE_SECRET_KEY)
+if not DEBUG and (
+    not SECRET_KEY
+    or SECRET_KEY == _DEFAULT_INSECURE_SECRET_KEY
+    or SECRET_KEY.startswith("django-insecure-")
+):
+    raise RuntimeError(
+        "SECRET_KEY segura e obrigatória quando DEBUG=False. "
+        "Defina uma chave aleatória exclusiva na variável de ambiente SECRET_KEY."
+    )
+
+ALLOWED_HOSTS = [h.strip() for h in os.getenv("ALLOWED_HOSTS", "*").split(",") if h.strip()]
+if not DEBUG and (not ALLOWED_HOSTS or "*" in ALLOWED_HOSTS):
+    raise RuntimeError(
+        "ALLOWED_HOSTS explícito (sem '*') é obrigatório quando DEBUG=False."
+    )
 
 # Application definition
 INSTALLED_APPS = [
