@@ -111,6 +111,7 @@ _reversa_docs/
 .agents/
 .claude/
 .codex/
+.gemini/
 .worktree-copy
 .ag-kit-backups/
 MANUAL_HIGIENIZACAO_E_WORKTREES.md
