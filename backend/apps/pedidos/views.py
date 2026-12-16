@@ -1,5 +1,6 @@
 from rest_framework import viewsets, permissions, status
 from rest_framework.decorators import action
+from rest_framework.exceptions import PermissionDenied, ValidationError as DRFValidationError
 from rest_framework.response import Response
 from apps.pedidos.models import Pedido, StatusPedido
 from apps.pedidos.serializers import PedidoListSerializer, PedidoDetailSerializer
@@ -58,10 +59,43 @@ class PedidoViewSet(viewsets.ModelViewSet):
             raise DRFValidationError({"detail": msg})
         serializer.instance = pedido
 
+    def _validar_pedido_mutavel(self, pedido: Pedido):
+        if pedido.status in (StatusPedido.CONCLUIDO, StatusPedido.CANCELADO):
+            raise DRFValidationError(
+                {"detail": "Pedidos concluídos ou cancelados não permitem alterações, exclusão ou novos anexos."}
+            )
+
+    def perform_update(self, serializer):
+        self._validar_pedido_mutavel(serializer.instance)
+        novo_contrato = serializer.validated_data.get("contrato")
+        if novo_contrato is not None:
+            user = self.request.user
+            is_empresa_ou_staff = bool(
+                getattr(user, "is_empresa", False)
+                or getattr(user, "is_staff", False)
+                or getattr(user, "is_superuser", False)
+            )
+            if not is_empresa_ou_staff:
+                if not getattr(user, "cliente_id", None) or novo_contrato.cliente_id != user.cliente_id:
+                    raise PermissionDenied(
+                        "Você não tem permissão para vincular um contrato de outro cliente."
+                    )
+            from apps.contratos.models import StatusContrato
+            if novo_contrato.status != StatusContrato.ATIVO:
+                raise DRFValidationError(
+                    {"detail": "Novos pedidos só podem ser abertos em contratos com status ativo."}
+                )
+        serializer.save()
+
+    def perform_destroy(self, instance):
+        self._validar_pedido_mutavel(instance)
+        instance.delete()
+
     @action(detail=True, methods=["post"])
     def adicionar_anexos(self, request, pk=None):
         from django.core.exceptions import ValidationError as DjangoValidationError
         pedido = self.get_object()
+        self._validar_pedido_mutavel(pedido)
         arquivos = request.FILES.getlist("arquivos")
         if not arquivos:
             arquivos = request.FILES.getlist("anexos")

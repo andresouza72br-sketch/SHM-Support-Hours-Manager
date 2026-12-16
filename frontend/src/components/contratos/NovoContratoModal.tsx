@@ -78,14 +78,14 @@ export function NovoContratoModal({ isOpen, onClose, contratoParaEditar }: NovoC
   // Load clients list
   const { data: clientes = [] } = useQuery<Cliente[]>({
     queryKey: ['clientes_select'],
-    queryFn: clientService.clientes.list,
+    queryFn: () => clientService.clientes.list(),
     enabled: isOpen,
   })
 
   // Load existing contracts for reference (if aditivo/renovacao)
   const { data: contratosExistentes = [] } = useQuery<Contrato[]>({
     queryKey: ['contratos_select'],
-    queryFn: clientService.contratos.list,
+    queryFn: () => clientService.contratos.list(),
     enabled: isOpen,
   })
 

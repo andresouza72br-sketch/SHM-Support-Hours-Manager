@@ -29,8 +29,9 @@ RUN pip install --no-cache-dir --upgrade pip && \
 # Copia código da aplicação
 COPY . /app/
 
-# Garante diretórios de runtime
-RUN mkdir -p /app/staticfiles /app/media /app/backups
+# Garante diretórios de runtime e permissão de execução nos entrypoints
+RUN mkdir -p /app/staticfiles /app/media /app/backups && \
+    chmod +x /app/entrypoint.sh /app/scheduler-entrypoint.sh
 
 EXPOSE 8001
 

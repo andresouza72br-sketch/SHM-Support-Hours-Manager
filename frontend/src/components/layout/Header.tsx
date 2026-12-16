@@ -174,7 +174,7 @@ export function Header({ contratoSelecionado, onSelectContrato, contratos = [] }
   // Notificações
   const { data: rawNotifs } = useQuery({
     queryKey: ['notificacoes'],
-    queryFn: clientService.notificacoes.list,
+    queryFn: () => clientService.notificacoes.list(),
     refetchInterval: 10000,
   })
 

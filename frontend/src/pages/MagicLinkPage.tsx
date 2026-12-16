@@ -93,7 +93,7 @@ export function MagicLinkPage() {
     )
   }
 
-  const { ciclo, pedido_protocolo, pedido_assunto, cliente_nome, contrato_numero, contrato_saldo, tipo_acao, excede_tolerancia, limite_tolerancia, expirado, expira_em, usado, usado_em } = data
+  const { ciclo, pedido_protocolo, pedido_assunto, cliente_nome, contrato_numero, contrato_saldo, tipo_acao, excede_tolerancia, limite_tolerancia, justificativa_excedente: justificativaTecnica, expirado, expira_em, usado, usado_em } = data
 
   const formatarData = (isoStr: string | null) => {
     if (!isoStr) return ''
@@ -252,6 +252,12 @@ export function MagicLinkPage() {
                     <p className="text-xs text-amber-900 dark:text-amber-200 leading-relaxed font-medium">
                       O total realizado (<strong>{Number(ciclo.horas_realizadas).toFixed(1)}h</strong>) excede o orçamento aprovado (<strong>{Number(ciclo.horas_estimadas).toFixed(1)}h</strong>) acrescido da margem contratual de 30% (<strong>{Number(limite_tolerancia).toFixed(1)}h</strong>).
                     </p>
+                    {justificativaTecnica && (
+                      <div className="p-2.5 bg-white/80 dark:bg-slate-900/60 border border-amber-200 dark:border-amber-800 rounded-xl text-[11px] text-slate-700 dark:text-slate-200">
+                        <span className="font-bold text-amber-800 dark:text-amber-300">Justificativa técnica enviada: </span>
+                        <span>{justificativaTecnica}</span>
+                      </div>
+                    )}
                     <p className="text-[11px] text-amber-800 dark:text-amber-300 leading-relaxed">
                       Para autorizar o débito integral de <strong>{Number(ciclo.horas_realizadas).toFixed(1)}h</strong> do contrato, é obrigatório informar a justificativa de aprovação desta exceção (gravada na auditoria forense):
                     </p>

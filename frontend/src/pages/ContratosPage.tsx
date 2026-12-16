@@ -57,7 +57,7 @@ export function ContratosPage() {
 
   const { data: contratos = [], isLoading } = useQuery<Contrato[]>({
     queryKey: ['contratos'],
-    queryFn: clientService.contratos.list,
+    queryFn: () => clientService.contratos.list(),
     refetchInterval: 6000,
   })
 

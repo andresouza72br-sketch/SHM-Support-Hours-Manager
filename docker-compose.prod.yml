@@ -22,6 +22,28 @@ services:
       - shm_internal
       - proxy_network
 
+  scheduler:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: shm_prod_scheduler
+    restart: unless-stopped
+    env_file:
+      - .env.prod
+    environment:
+      - PYTHONUNBUFFERED=1
+    volumes:
+      - ./data/db.sqlite3:/app/db.sqlite3
+      - ./media:/app/media
+      - ./backups:/app/backups
+      - ./backend/config/google_credentials.json:/app/config/google_credentials.json:ro
+      - ./backend/config/google_oauth_client.json:/app/config/google_oauth_client.json:ro
+    entrypoint: ["/app/scheduler-entrypoint.sh"]
+    depends_on:
+      - backend
+    networks:
+      - shm_internal
+
   frontend:
     build:
       context: ./frontend

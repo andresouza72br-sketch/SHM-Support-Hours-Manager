@@ -32,7 +32,16 @@ class MeView(APIView):
 
 class UserListCreateView(generics.ListCreateAPIView):
     queryset = User.objects.select_related("cliente").all().order_by("first_name", "username")
-    
+
+    def get_queryset(self):
+        user = self.request.user
+        qs = User.objects.select_related("cliente").all().order_by("first_name", "username")
+        if user.is_empresa or user.is_staff or user.is_superuser:
+            return qs
+        if user.cliente_id:
+            return qs.filter(cliente_id=user.cliente_id)
+        return qs.none()
+
     def get_serializer_class(self):
         if self.request.method == "POST":
             return UserCreateSerializer

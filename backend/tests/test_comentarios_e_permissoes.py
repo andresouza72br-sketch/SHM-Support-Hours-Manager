@@ -31,7 +31,6 @@ class TestComentariosEPermissoes:
             role=UserRole.EMPRESA_TECNICO,
             first_name="Marcos",
             last_name="Tecnico",
-            is_staff=True,
         )
 
         # Client mkt-dnb
@@ -229,6 +228,8 @@ class TestComentariosEPermissoes:
         from apps.notificacoes.models import Notification, TimelineEvent, TipoEventoTimeline
 
         # 1. Técnico apresenta orçamento -> Notifica Gerente, Analista e Admin; NÃO notifica Técnico
+        self.ciclo.status = StatusCiclo.ORCADO
+        self.ciclo.save(update_fields=["status"])
         Notification.objects.all().delete()
         TimelineEvent.objects.all().delete()
         self.client.force_authenticate(user=self.tecnico)

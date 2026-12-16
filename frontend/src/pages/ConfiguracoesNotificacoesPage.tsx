@@ -41,10 +41,6 @@ export function ConfiguracoesNotificacoesPage() {
   const { user, isEmpresaGerente } = useAuth()
   const isGerenteEmpresa = Boolean(isEmpresaGerente || user?.role === 'EMPRESA_ADMIN' || user?.is_superuser)
 
-  if (!isGerenteEmpresa) {
-    return <Navigate to="/dashboard" replace />
-  }
-
   const toast = useToast()
   const queryClient = useQueryClient()
   const [categoriaAtiva, setCategoriaAtiva] = useState<string>('todas')
@@ -55,7 +51,8 @@ export function ConfiguracoesNotificacoesPage() {
   // Consulta as configurações
   const { data: configuracoes = [], isLoading } = useQuery({
     queryKey: ['configuracoes-notificacoes'],
-    queryFn: clientService.configuracoesNotificacoes.list,
+    queryFn: () => clientService.configuracoesNotificacoes.list(),
+    enabled: isGerenteEmpresa,
   })
 
   // Mutação para atualizar uma configuração
@@ -117,6 +114,10 @@ export function ConfiguracoesNotificacoesPage() {
     const inAppAtivos = configuracoes.filter((c) => c.ativo_in_app).length
     return { total, emailAtivos, inAppAtivos }
   }, [configuracoes])
+
+  if (!isGerenteEmpresa) {
+    return <Navigate to="/dashboard" replace />
+  }
 
   const handleToggle = (cfg: ConfiguracaoNotificacao, campo: 'ativo_email' | 'ativo_in_app') => {
     if (cfg.bloqueado_edicao && campo === 'ativo_email') {

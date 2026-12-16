@@ -100,7 +100,7 @@ def remover_arquivo_fisico_anexo_comentario(sender, instance, **kwargs):
 
 
 class ReacaoComentario(TimeStampedModel):
-    """Reação (like/emoji) de um usuário a um comentário. Toggle único por (comentário, autor, tipo)."""
+    """Reação (curtida única) de um usuário a um comentário. Toggle único por (comentário, autor)."""
 
     comentario = models.ForeignKey(
         Comentario,
@@ -117,13 +117,13 @@ class ReacaoComentario(TimeStampedModel):
     tipo = models.CharField(
         "tipo de reação",
         max_length=20,
-        default="curtir",
-        help_text="Identificador textual da reação, ex: curtir, amei, etc.",
+        default="like",
+        help_text="Identificador textual canônico da reação (padrão: like).",
     )
 
     class Meta:
         db_table = "shm_reacao_comentario"
-        unique_together = ("comentario", "autor", "tipo")
+        unique_together = ("comentario", "autor")
         verbose_name = "reação a comentário"
         verbose_name_plural = "reações a comentários"
 

@@ -1,7 +1,10 @@
+import re
+from django.conf import settings
 from rest_framework import serializers
 from django.db.models import Sum
 from apps.clientes.models import Cliente, validar_cnpj, validar_cpf
 from apps.accounts.models import User, UserRole
+from apps.core.permissions import is_empresa_admin
 
 class ClienteUserSerializer(serializers.ModelSerializer):
     role_display = serializers.CharField(source="get_role_display", read_only=True)
@@ -128,6 +131,12 @@ class ClienteSerializer(serializers.ModelSerializer):
         return 0.0
 
     def get_aceite_token(self, obj):
+        if not settings.DEBUG:
+            return None
+        request = self.context.get("request")
+        user = getattr(request, "user", None) if request else None
+        if not is_empresa_admin(user):
+            return None
         link = self._get_ultimo_aceite_link(obj)
         return str(link.token) if link else None
 
@@ -160,6 +169,33 @@ class ClienteSerializer(serializers.ModelSerializer):
                 raise serializers.ValidationError({"cpf": "CPF é obrigatório para Pessoa Física."})
             if not validar_cpf(cpf):
                 raise serializers.ValidationError({"cpf": "O CPF informado é inválido."})
+
+        instance_pk = getattr(self.instance, "pk", None)
+        if cnpj:
+            cnpj_digits = re.sub(r"\D", "", cnpj)
+            if cnpj_digits:
+                existentes = (
+                    Cliente.objects.exclude(pk=instance_pk)
+                    .exclude(cnpj__isnull=True)
+                    .exclude(cnpj="")
+                    .values_list("cnpj", flat=True)
+                )
+                for existente in existentes:
+                    if re.sub(r"\D", "", existente or "") == cnpj_digits:
+                        raise serializers.ValidationError({"cnpj": "Já existe um cliente cadastrado com este CNPJ."})
+
+        if cpf:
+            cpf_digits = re.sub(r"\D", "", cpf)
+            if cpf_digits:
+                existentes = (
+                    Cliente.objects.exclude(pk=instance_pk)
+                    .exclude(cpf__isnull=True)
+                    .exclude(cpf="")
+                    .values_list("cpf", flat=True)
+                )
+                for existente in existentes:
+                    if re.sub(r"\D", "", existente or "") == cpf_digits:
+                        raise serializers.ValidationError({"cpf": "Já existe um cliente cadastrado com este CPF."})
 
         return attrs
 

@@ -1,9 +1,11 @@
 import uuid
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from datetime import timedelta
+from django.core.exceptions import ValidationError
 from django.utils import timezone
 from rest_framework import viewsets, permissions, status
 from rest_framework.decorators import action
+from rest_framework.exceptions import ValidationError as DRFValidationError
 from rest_framework.response import Response
 from rest_framework.views import APIView
 from apps.ciclos.models import Ciclo, CicloMagicLink, TipoAcaoMagicLink, StatusCiclo
@@ -16,11 +18,64 @@ class CicloViewSet(viewsets.ModelViewSet):
     queryset = Ciclo.objects.select_related("pedido", "operador").prefetch_related("tarefas", "anexos_pedido").all()
     serializer_class = CicloSerializer
 
+    def get_permissions(self):
+        if self.action in ("create", "update", "partial_update", "destroy"):
+            return [IsEmpresaUser()]
+        return super().get_permissions()
+
+    def get_queryset(self):
+        user = self.request.user
+        qs = super().get_queryset()
+        if user.is_empresa or user.is_staff or user.is_superuser:
+            return qs
+        if user.cliente_id:
+            return qs.filter(pedido__cliente_id=user.cliente_id)
+        return qs.none()
+
     def perform_create(self, serializer):
         operador = serializer.validated_data.get("operador") or self.request.user
         ciclo = serializer.save(operador=operador)
         from apps.pedidos.services import PedidoService
         PedidoService.sincronizar_status_pedido(ciclo.pedido)
+
+    def perform_destroy(self, instance):
+        if instance.status == StatusCiclo.ACEITO:
+            raise DRFValidationError(
+                {"detail": "Não é possível excluir um ciclo que já foi aceito e debitado no saldo."}
+            )
+        pedido = instance.pedido
+        ciclo_id = instance.id
+        status_anterior = instance.status
+        ip = get_client_ip(self.request)
+        ua = get_client_user_agent(self.request)
+        usuario = self.request.user if getattr(self.request.user, "is_authenticated", False) else None
+
+        instance.delete()
+
+        if pedido and pedido.contrato:
+            try:
+                from apps.contratos.forensic_service import ForensicAuditService
+                from apps.contratos.models import NivelRelevanciaAudit
+                ForensicAuditService.registrar_evento(
+                    tipo_evento="CICLO_EXCLUIDO",
+                    descricao=f"Ciclo #{ciclo_id} (status '{status_anterior}') excluído do Pedido {pedido.protocolo}.",
+                    nivel_relevancia=NivelRelevanciaAudit.N2,
+                    contrato=pedido.contrato,
+                    usuario=usuario,
+                    dados_payload={
+                        "ciclo_id": ciclo_id,
+                        "status_anterior": status_anterior,
+                        "pedido_id": pedido.id,
+                        "protocolo": pedido.protocolo,
+                    },
+                    ip_origem=ip,
+                    user_agent=ua,
+                )
+            except Exception:
+                pass
+
+        from apps.pedidos.services import PedidoService
+        PedidoService.sincronizar_status_pedido(pedido)
 
     @action(detail=True, methods=["post"], permission_classes=[IsEmpresaUser])
     def referenciar_anexo(self, request, pk=None):
@@ -72,17 +127,29 @@ class CicloViewSet(viewsets.ModelViewSet):
     @action(detail=True, methods=["post"], permission_classes=[IsEmpresaUser])
     def apresentar_orcamento(self, request, pk=None):
         ciclo = self.get_object()
-        horas = Decimal(str(request.data.get("horas_estimadas", 0)))
-        ciclo = CicloService.apresentar_orcamento(ciclo, horas, usuario=request.user)
-        return Response(self.get_serializer(ciclo).data)
+        try:
+            horas = Decimal(str(request.data.get("horas_estimadas", 0)))
+        except (InvalidOperation, ValueError, TypeError):
+            return Response(
+                {"detail": "Valor de horas_estimadas inválido."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        try:
+            ciclo = CicloService.apresentar_orcamento(ciclo, horas, usuario=request.user)
+            return Response(self.get_serializer(ciclo).data)
+        except ValidationError as e:
+            return Response({"detail": str(e.message if hasattr(e, "message") else e)}, status=status.HTTP_400_BAD_REQUEST)
 
     @action(detail=True, methods=["post"], permission_classes=[IsClienteGerente])
     def aprovar(self, request, pk=None):
         ciclo = self.get_object()
         ip = get_client_ip(request)
         ua = get_client_user_agent(request)
-        ciclo = CicloService.aprovar_orcamento(ciclo, request.user, ip_origem=ip, user_agent=ua, metodo="APP")
-        return Response(self.get_serializer(ciclo).data)
+        try:
+            ciclo = CicloService.aprovar_orcamento(ciclo, request.user, ip_origem=ip, user_agent=ua, metodo="APP")
+            return Response(self.get_serializer(ciclo).data)
+        except ValidationError as e:
+            return Response({"detail": str(e.message if hasattr(e, "message") else e)}, status=status.HTTP_400_BAD_REQUEST)
 
     @action(detail=True, methods=["post"], permission_classes=[IsClienteGerente])
     def rejeitar(self, request, pk=None):
@@ -90,20 +157,56 @@ class CicloViewSet(viewsets.ModelViewSet):
         justificativa = request.data.get("justificativa", "")
         ip = get_client_ip(request)
         ua = get_client_user_agent(request)
-        ciclo = CicloService.rejeitar_orcamento(ciclo, justificativa, usuario=request.user, ip_origem=ip, user_agent=ua)
-        return Response(self.get_serializer(ciclo).data)
+        try:
+            ciclo = CicloService.rejeitar_orcamento(ciclo, justificativa, usuario=request.user, ip_origem=ip, user_agent=ua)
+            return Response(self.get_serializer(ciclo).data)
+        except ValidationError as e:
+            return Response({"detail": str(e.message if hasattr(e, "message") else e)}, status=status.HTTP_400_BAD_REQUEST)
 
     @action(detail=True, methods=["post"], permission_classes=[IsEmpresaUser])
     def iniciar_execucao(self, request, pk=None):
         ciclo = self.get_object()
-        ciclo = CicloService.iniciar_execucao(ciclo, usuario=request.user)
-        return Response(self.get_serializer(ciclo).data)
+        try:
+            ciclo = CicloService.iniciar_execucao(ciclo, usuario=request.user)
+            return Response(self.get_serializer(ciclo).data)
+        except ValidationError as e:
+            return Response({"detail": str(e.message if hasattr(e, "message") else e)}, status=status.HTTP_400_BAD_REQUEST)
 
     @action(detail=True, methods=["post"], permission_classes=[IsEmpresaUser])
     def solicitar_aceite(self, request, pk=None):
         ciclo = self.get_object()
-        ciclo = CicloService.solicitar_aceite(ciclo, usuario=request.user)
-        return Response(self.get_serializer(ciclo).data)
+        justificativa_excedente = request.data.get("justificativa_excedente", "")
+        ip = get_client_ip(request)
+        ua = get_client_user_agent(request)
+        try:
+            ciclo = CicloService.solicitar_aceite(
+                ciclo,
+                usuario=request.user,
+                ip_origem=ip,
+                user_agent=ua,
+                justificativa_excedente=justificativa_excedente,
+            )
+            return Response(self.get_serializer(ciclo).data)
+        except ValidationError as e:
+            return Response({"detail": str(e.message if hasattr(e, "message") else e)}, status=status.HTTP_400_BAD_REQUEST)
+
+    @action(detail=True, methods=["post"], permission_classes=[IsEmpresaUser])
+    def cancelar(self, request, pk=None):
+        ciclo = self.get_object()
+        justificativa = request.data.get("justificativa", "")
+        ip = get_client_ip(request)
+        ua = get_client_user_agent(request)
+        try:
+            ciclo = CicloService.cancelar_ciclo(
+                ciclo,
+                justificativa=justificativa,
+                usuario=request.user,
+                ip_origem=ip,
+                user_agent=ua,
+            )
+            return Response(self.get_serializer(ciclo).data)
+        except ValidationError as e:
+            return Response({"detail": str(e.message if hasattr(e, "message") else e)}, status=status.HTTP_400_BAD_REQUEST)
 
     @action(detail=True, methods=["post"], permission_classes=[IsEmpresaUser])
     def reenviar_magic_link(self, request, pk=None):
@@ -144,8 +247,11 @@ class CicloViewSet(viewsets.ModelViewSet):
         justificativa = request.data.get("justificativa", "")
         ip = get_client_ip(request)
         ua = get_client_user_agent(request)
-        ciclo = CicloService.recusar_aceite(ciclo, justificativa, usuario=request.user, ip_origem=ip, user_agent=ua)
-        return Response(self.get_serializer(ciclo).data)
+        try:
+            ciclo = CicloService.recusar_aceite(ciclo, justificativa, usuario=request.user, ip_origem=ip, user_agent=ua)
+            return Response(self.get_serializer(ciclo).data)
+        except ValidationError as e:
+            return Response({"detail": str(e.message if hasattr(e, "message") else e)}, status=status.HTTP_400_BAD_REQUEST)
 
     @action(detail=True, methods=["post"], permission_classes=[IsClienteGerente])
     def avaliar(self, request, pk=None):
