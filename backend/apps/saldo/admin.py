@@ -7,7 +7,21 @@ class HistoricoSaldoAdmin(admin.ModelAdmin):
     list_filter = ["tipo_operacao", "contrato"]
     search_fields = ["contrato__numero", "descricao", "pedido__protocolo"]
     date_hierarchy = "criado_em"
-    readonly_fields = ["id", "contrato", "tipo_operacao", "quantidade", "saldo_resultante", "autor", "descricao", "pedido", "ciclo", "operacao_original_id", "criado_em"]
+    actions = None
+    readonly_fields = [
+        "id", "contrato", "tipo_operacao", "quantidade", "saldo_resultante",
+        "autor", "descricao", "pedido", "ciclo", "operacao_original_id",
+        "ip_origem", "user_agent", "metodo_aprovacao", "criado_em",
+    ]
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
 
 @admin.register(TransferenciaSaldo)
 class TransferenciaSaldoAdmin(admin.ModelAdmin):

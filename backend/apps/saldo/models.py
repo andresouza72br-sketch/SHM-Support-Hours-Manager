@@ -1,5 +1,6 @@
 import uuid
 from decimal import Decimal
+from django.core.exceptions import ValidationError
 from django.db import models
 from django.conf import settings
 from apps.core.models import TimeStampedModel
@@ -11,7 +12,17 @@ class TipoOperacaoSaldo(models.TextChoices):
     REABASTECIMENTO = "reabastecimento", "Reabastecimento de Horas"
     ESTORNO = "estorno", "Estorno / Correção"
 
+
+class HistoricoSaldoQuerySet(models.QuerySet):
+    def update(self, **kwargs):
+        raise ValidationError("Operação proibida: HistoricoSaldo é imutável (append-only) e não pode ser alterado.")
+
+    def delete(self):
+        raise ValidationError("Operação proibida: HistoricoSaldo é imutável (append-only) e não pode ser excluído.")
+
+
 class HistoricoSaldo(models.Model):
+    objects = HistoricoSaldoQuerySet.as_manager()
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     contrato = models.ForeignKey(
         "contratos.Contrato",
@@ -55,6 +66,14 @@ class HistoricoSaldo(models.Model):
         ordering = ["-criado_em"]
         verbose_name = "histórico de saldo"
         verbose_name_plural = "históricos de saldo"
+
+    def save(self, *args, **kwargs):
+        if not self._state.adding:
+            raise ValidationError("Operação proibida: HistoricoSaldo é imutável (append-only) e não pode ser alterado.")
+        super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError("Operação proibida: HistoricoSaldo é imutável (append-only) e não pode ser excluído.")
 
     def __str__(self):
         return f"{self.tipo_operacao} ({self.quantidade}h) — Contrato #{self.contrato.numero}"

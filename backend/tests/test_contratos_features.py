@@ -846,7 +846,8 @@ class TestContratosFeatures:
         res = self.client.post(f"/api/v1/contratos/{contrato.id}/reenviar_aceite/")
         assert res.status_code == 200
         assert "reenviado com sucesso" in res.data["detail"]
-        assert "token" in res.data
+        # P14.1: com DEBUG=False (padrão em testes), token deve ser ocultado
+        assert "token" not in res.data
 
         # Verifica e-mail enviado unicamente para o gestor
         assert len(mail.outbox) > 0
@@ -895,4 +896,182 @@ class TestContratosFeatures:
         self.client.force_authenticate(user=outro_usuario)
         res_outro = self.client.post(f"/api/v1/contratos/{contrato.id}/auditar_relatorio/")
         assert res_outro.status_code in (403, 404)
+
+    def test_p14_sigilo_tokens_debug_e_rbac(self):
+        """P14.1: aceite_token, destinatarios[].token e reenviar_aceite.token ocultos em DEBUG=False e para não-admins."""
+        from django.test import override_settings
+        from apps.contratos.models import AceiteLink, ContratoEmailNotificacao, StatusConfirmacaoEmail
+        from datetime import timedelta
+
+        contrato = Contrato.objects.create(
+            numero="CT-2026-P14-TOKENS",
+            cliente=self.cliente,
+            data_inicio=timezone.localdate(),
+            horas_contratadas=Decimal("50.00"),
+            saldo=Decimal("50.00"),
+            status=StatusContrato.PENDENTE_ACEITE,
+            criado_por=self.admin,
+            gestor_email="gestor@alpha.com",
+        )
+        AceiteLink.objects.create(contrato=contrato, data_expiracao=timezone.now() + timedelta(days=30))
+        ContratoEmailNotificacao.objects.create(
+            contrato=contrato,
+            email="fiscal@alpha.com",
+            status=StatusConfirmacaoEmail.PENDENTE,
+            expira_em=timezone.now() + timedelta(days=15),
+        )
+
+        # 1. DEBUG=False mesmo para EMPRESA_ADMIN -> tokens ocultos
+        with override_settings(DEBUG=False):
+            self.client.force_authenticate(user=self.admin)
+            res = self.client.get(f"/api/v1/contratos/{contrato.id}/")
+            assert res.status_code == 200
+            assert res.data["aceite_token"] is None
+            assert res.data["destinatarios"][0]["token"] is None
+
+            res_reenvio = self.client.post(f"/api/v1/contratos/{contrato.id}/reenviar_aceite/")
+            assert res_reenvio.status_code == 200
+            assert "token" not in res_reenvio.data
+
+        # 2. DEBUG=True para EMPRESA_ADMIN -> tokens visíveis
+        with override_settings(DEBUG=True):
+            self.client.force_authenticate(user=self.admin)
+            res_dbg = self.client.get(f"/api/v1/contratos/{contrato.id}/")
+            assert res_dbg.status_code == 200
+            assert res_dbg.data["aceite_token"] is not None
+            assert res_dbg.data["destinatarios"][0]["token"] is not None
+
+            res_reenvio_dbg = self.client.post(f"/api/v1/contratos/{contrato.id}/reenviar_aceite/")
+            assert res_reenvio_dbg.status_code == 200
+            assert "token" in res_reenvio_dbg.data
+
+            # 3. DEBUG=True mas perfil não administrativo (CLIENTE_GERENTE) -> tokens continuam ocultos
+            gerente = User.objects.create_user(
+                username="gerente_p14",
+                email="gestor@alpha.com",
+                password="password123",
+                role=UserRole.CLIENTE_GERENTE,
+                cliente=self.cliente,
+            )
+            self.client.force_authenticate(user=gerente)
+            res_cli = self.client.get(f"/api/v1/contratos/{contrato.id}/")
+            assert res_cli.status_code == 200
+            assert res_cli.data["aceite_token"] is None
+            assert res_cli.data["destinatarios"][0]["token"] is None
+
+    def test_p14_forense_n1_fail_closed_em_operacoes_contrato(self):
+        """P14.2: eventos de ciclo de vida gravam ForensicAuditLog N1 e abortam (rollback) se forense falhar."""
+        from unittest.mock import patch
+        from apps.contratos.models import ForensicAuditLog, NivelRelevanciaAudit
+
+        self.client.force_authenticate(user=self.admin)
+
+        # 1. Criação grava N1
+        res_create = self.client.post(
+            "/api/v1/contratos/",
+            {
+                "cliente": self.cliente.id,
+                "data_inicio": str(timezone.localdate()),
+                "horas_contratadas": "40.00",
+                "gestor_nome": "Gestor P14",
+                "gestor_email": "gestor@alpha.com",
+            },
+            format="json",
+        )
+        assert res_create.status_code == 201
+        contrato_id = res_create.data["id"]
+        assert ForensicAuditLog.objects.filter(
+            contrato_id=contrato_id,
+            tipo_evento=TipoEventoContratoAudit.CRIACAO,
+            nivel_relevancia=NivelRelevanciaAudit.N1,
+        ).exists()
+
+        # 2. Edição grava N1
+        res_patch = self.client.patch(
+            f"/api/v1/contratos/{contrato_id}/",
+            {"observacoes": "Atualização auditada N1"},
+            format="json",
+        )
+        assert res_patch.status_code == 200
+        assert ForensicAuditLog.objects.filter(
+            contrato_id=contrato_id,
+            tipo_evento=TipoEventoContratoAudit.ALTERACAO,
+            nivel_relevancia=NivelRelevanciaAudit.N1,
+        ).exists()
+
+        # 3. Fail-closed: se ForensicAuditService.registrar_evento falhar em concluir, retorna 500 e status NÃO muda (rollback)
+        with patch("apps.contratos.forensic_service.ForensicAuditService.registrar_evento", side_effect=RuntimeError("Falha forense simulada")):
+            res_err = self.client.post(f"/api/v1/contratos/{contrato_id}/concluir/")
+            assert res_err.status_code == 500
+        contrato = Contrato.objects.get(id=contrato_id)
+        assert contrato.status != StatusContrato.CONCLUIDO
+
+    def test_p14_bloqueio_estados_terminais_e_pendencias_abertas(self):
+        """P14.3: bloqueia concluido <-> cancelado e bloqueia encerramento com pedidos/ciclos em aberto."""
+        from apps.pedidos.models import Pedido, StatusPedido
+        from apps.ciclos.models import Ciclo, StatusCiclo
+
+        self.client.force_authenticate(user=self.admin)
+
+        # 1. Contrato com pedido em aberto não pode ser concluído nem cancelado
+        contrato_aberto = Contrato.objects.create(
+            numero="CT-2026-P14-ABERTO",
+            cliente=self.cliente,
+            data_inicio=timezone.localdate(),
+            horas_contratadas=Decimal("60.00"),
+            saldo=Decimal("60.00"),
+            status=StatusContrato.ATIVO,
+            criado_por=self.admin,
+        )
+        pedido = Pedido.objects.create(
+            protocolo="PED-P14-001",
+            cliente=self.cliente,
+            contrato=contrato_aberto,
+            assunto="Demanda em aberto",
+            status=StatusPedido.EM_EXECUCAO,
+        )
+        Ciclo.objects.create(
+            pedido=pedido,
+            operador=self.admin,
+            status=StatusCiclo.EM_EXECUCAO,
+            horas_estimadas=Decimal("10.00"),
+            horas_realizadas=Decimal("0.00"),
+        )
+
+        res_conc_aberto = self.client.post(f"/api/v1/contratos/{contrato_aberto.id}/concluir/")
+        assert res_conc_aberto.status_code == 400
+        res_canc_aberto = self.client.post(
+            f"/api/v1/contratos/{contrato_aberto.id}/cancelar/",
+            {"justificativa": "Tentativa com pendência aberta"},
+        )
+        assert res_canc_aberto.status_code == 400
+
+        # 2. Após encerrar pedido e ciclo, concluir funciona; depois cancelar (concluido -> cancelado) deve ser bloqueado
+        Ciclo.objects.filter(pedido=pedido).update(status=StatusCiclo.ACEITO)
+        Pedido.objects.filter(id=pedido.id).update(status=StatusPedido.CONCLUIDO)
+
+        res_conc_ok = self.client.post(f"/api/v1/contratos/{contrato_aberto.id}/concluir/")
+        assert res_conc_ok.status_code == 200
+        assert Contrato.objects.get(id=contrato_aberto.id).status == StatusContrato.CONCLUIDO
+
+        res_term = self.client.post(
+            f"/api/v1/contratos/{contrato_aberto.id}/cancelar/",
+            {"justificativa": "Tentativa de cancelar contrato já concluído"},
+        )
+        assert res_term.status_code == 400
+        assert Contrato.objects.get(id=contrato_aberto.id).status == StatusContrato.CONCLUIDO
+
+        # 3. Contrato cancelado não pode ser concluído (cancelado -> concluido)
+        contrato_canc = Contrato.objects.create(
+            numero="CT-2026-P14-CANC",
+            cliente=self.cliente,
+            data_inicio=timezone.localdate(),
+            horas_contratadas=Decimal("30.00"),
+            saldo=Decimal("30.00"),
+            status=StatusContrato.CANCELADO,
+            criado_por=self.admin,
+        )
+        res_term2 = self.client.post(f"/api/v1/contratos/{contrato_canc.id}/concluir/")
+        assert res_term2.status_code == 400
+        assert Contrato.objects.get(id=contrato_canc.id).status == StatusContrato.CANCELADO
 

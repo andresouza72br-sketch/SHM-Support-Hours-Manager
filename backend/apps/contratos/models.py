@@ -498,6 +498,13 @@ class ExtratoOficialGerado(TimeStampedModel):
     )
     periodo_referencia = models.CharField("período de referência", max_length=7, help_text="Formato YYYY-MM")
     hash_sha256 = models.CharField("hash SHA-256", max_length=64, db_index=True)
+    codigo_verificacao = models.CharField(
+        "código de verificação de conteúdo",
+        max_length=64,
+        blank=True,
+        default="",
+        db_index=True,
+    )
     horas_contratadas = models.DecimalField("horas contratadas", max_digits=10, decimal_places=2)
     horas_consumidas = models.DecimalField("horas consumidas", max_digits=10, decimal_places=2)
     saldo_disponivel = models.DecimalField("saldo disponível", max_digits=10, decimal_places=2)

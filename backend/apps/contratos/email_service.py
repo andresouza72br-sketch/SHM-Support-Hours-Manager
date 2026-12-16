@@ -1436,7 +1436,8 @@ Equipe {b['empresa']} — {b['slogan']}
             }
 
         notificacoes = contrato.destinatarios_notificacao.filter(
-            status=StatusConfirmacaoEmail.CONFIRMADO
+            status=StatusConfirmacaoEmail.CONFIRMADO,
+            ativo=True,
         ).order_by("nome", "email")
 
         for item in notificacoes:
@@ -1469,21 +1470,49 @@ Equipe {b['empresa']} — {b['slogan']}
     ) -> dict:
         """
         Envia o extrato oficial em PDF por e-mail com anexo binário para a lista de destinatários.
+        Governado por NotificacaoConfigService (CONTRATO_EXTRATO_OFICIAL) e validado contra destinatários vinculados.
         """
-        emails_alvo = set()
+        from apps.notificacoes.config_service import NotificacaoConfigService
 
+        enviar_email, _, _, _ = NotificacaoConfigService.resolver_destinatarios_evento(
+            codigo="CONTRATO_EXTRATO_OFICIAL",
+            contrato=contrato,
+            cliente=contrato.cliente,
+            autor=usuario_solicitante,
+        )
+        if not enviar_email:
+            return {
+                "sucesso": False,
+                "mensagem": "Envio de extrato oficial por e-mail está desativado nas configurações de notificação.",
+                "enviados": [],
+            }
+
+        elegiveis = ContratoEmailNotificacaoService.obter_destinatarios_elegiveis_extrato(contrato)
+        emails_vinculados = set()
+        if elegiveis.get("gestor") and elegiveis["gestor"].get("email"):
+            emails_vinculados.add(elegiveis["gestor"]["email"])
+        for d in elegiveis.get("destinatarios", []):
+            if d.get("email"):
+                emails_vinculados.add(d["email"])
+
+        emails_alvo = set()
         if destinatarios and isinstance(destinatarios, list):
+            nao_vinculados = []
             for e in destinatarios:
                 if isinstance(e, str) and "@" in e:
-                    emails_alvo.add(e.strip().lower())
+                    norm = e.strip().lower()
+                    if norm in emails_vinculados:
+                        emails_alvo.add(norm)
+                    else:
+                        nao_vinculados.append(norm)
+            if nao_vinculados:
+                return {
+                    "sucesso": False,
+                    "mensagem": f"Destinatário(s) não vinculado(s) ou inativo(s) neste contrato: {', '.join(nao_vinculados)}.",
+                    "enviados": [],
+                }
         else:
-            # Padrão: todos os elegíveis
-            elegiveis = ContratoEmailNotificacaoService.obter_destinatarios_elegiveis_extrato(contrato)
-            if elegiveis.get("gestor") and elegiveis["gestor"].get("email"):
-                emails_alvo.add(elegiveis["gestor"]["email"])
-            for d in elegiveis.get("destinatarios", []):
-                if d.get("email"):
-                    emails_alvo.add(d["email"])
+            emails_alvo = set(emails_vinculados)
 
         if not emails_alvo:
             return {

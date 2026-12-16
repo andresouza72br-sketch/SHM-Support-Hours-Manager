@@ -207,3 +207,182 @@ class TestMigracaoSaldoContratos:
         }
         res = self.client.post("/api/v1/saldo/migrar/", payload, format="json")
         assert res.status_code == 403
+
+    def test_p15_estorno_fluxo_completo_e_bloqueios(self):
+        """P15.1: fluxo formal de ESTORNO, bloqueio de duplicidade, estorno de estorno e RBAC."""
+        from apps.contratos.models import ForensicAuditLog, NivelRelevanciaAudit
+
+        op_consumo = SaldoService.consumir(
+            contrato=self.contrato_novo,
+            horas=Decimal("10.00"),
+            autor=self.admin,
+        )
+        self.contrato_novo.refresh_from_db()
+        assert self.contrato_novo.saldo == Decimal("50.00")
+        assert self.contrato_novo.horas_consumidas == Decimal("10.00")
+
+        # Cliente gerente recebe 403
+        self.client.force_authenticate(user=self.gerente_a)
+        res_403 = self.client.post(
+            "/api/v1/saldo/estornar/",
+            {"operacao_original_id": str(op_consumo.id), "motivo": "Tentativa sem permissão administrativa"},
+            format="json",
+        )
+        assert res_403.status_code == 403
+
+        # Admin executa estorno válido
+        self.client.force_authenticate(user=self.admin)
+        res_ok = self.client.post(
+            "/api/v1/saldo/estornar/",
+            {"operacao_original_id": str(op_consumo.id), "motivo": "Correção de lançamento indevido no ciclo"},
+            format="json",
+        )
+        assert res_ok.status_code == 200
+        assert res_ok.data["quantidade"] == "10.00"
+        assert res_ok.data["saldo_resultante"] == "60.00"
+
+        self.contrato_novo.refresh_from_db()
+        assert self.contrato_novo.saldo == Decimal("60.00")
+        assert self.contrato_novo.horas_consumidas == Decimal("0.00")
+        assert ForensicAuditLog.objects.filter(
+            contrato=self.contrato_novo,
+            tipo_evento="SALDO_ESTORNO",
+            nivel_relevancia=NivelRelevanciaAudit.N1,
+        ).exists()
+
+        # Estorno duplicado bloqueado (400)
+        res_dup = self.client.post(
+            "/api/v1/saldo/estornar/",
+            {"operacao_original_id": str(op_consumo.id), "motivo": "Tentativa de estorno duplicado"},
+            format="json",
+        )
+        assert res_dup.status_code == 400
+
+        # Estorno de um próprio ESTORNO bloqueado (400)
+        res_est_est = self.client.post(
+            "/api/v1/saldo/estornar/",
+            {"operacao_original_id": res_ok.data["id"], "motivo": "Tentativa de estornar o próprio estorno"},
+            format="json",
+        )
+        assert res_est_est.status_code == 400
+
+    def test_p15_imutabilidade_historico_saldo_e_admin(self):
+        """P15.2: HistoricoSaldo bloqueia save/delete/update/qs.delete e Admin é somente-leitura."""
+        from django.core.exceptions import ValidationError as DjangoValidationError
+        from django.contrib.admin.sites import AdminSite
+        from apps.saldo.admin import HistoricoSaldoAdmin
+
+        reg = HistoricoSaldo.objects.create(
+            contrato=self.contrato_novo,
+            tipo_operacao=TipoOperacaoSaldo.REABASTECIMENTO,
+            quantidade=Decimal("5.00"),
+            saldo_resultante=Decimal("65.00"),
+            autor=self.admin,
+            descricao="Lançamento inicial",
+        )
+
+        with pytest.raises(DjangoValidationError):
+            reg.quantidade = Decimal("99.00")
+            reg.save()
+
+        with pytest.raises(DjangoValidationError):
+            reg.delete()
+
+        with pytest.raises(DjangoValidationError):
+            HistoricoSaldo.objects.filter(id=reg.id).update(quantidade=Decimal("99.00"))
+
+        with pytest.raises(DjangoValidationError):
+            HistoricoSaldo.objects.filter(id=reg.id).delete()
+
+        admin_inst = HistoricoSaldoAdmin(HistoricoSaldo, AdminSite())
+        assert admin_inst.has_add_permission(None) is False
+        assert admin_inst.has_change_permission(None, reg) is False
+        assert admin_inst.has_delete_permission(None, reg) is False
+
+    def test_p15_transferir_auditoria_forense_e_ip_ua(self):
+        """P15.3: SaldoService.transferir grava ForensicAuditLog N1, ContratoAuditLog e IP/UA."""
+        from apps.contratos.models import ForensicAuditLog, NivelRelevanciaAudit
+
+        self.client.force_authenticate(user=self.admin)
+        res = self.client.post(
+            "/api/v1/saldo/transferir/",
+            {
+                "contrato_origem": self.contrato_expirado.id,
+                "contrato_destino": self.contrato_novo.id,
+                "quantidade": "5.00",
+                "motivo": "Transferência operacional auditada entre contratos",
+            },
+            format="json",
+            REMOTE_ADDR="10.20.30.40",
+            HTTP_USER_AGENT="SHM-TestAgent/1.0",
+        )
+        assert res.status_code == 200
+
+        hist_envio = HistoricoSaldo.objects.filter(
+            contrato=self.contrato_expirado,
+            tipo_operacao=TipoOperacaoSaldo.TRANSFERENCIA_ENVIO,
+        ).first()
+        assert hist_envio is not None
+        assert hist_envio.ip_origem == "10.20.30.40"
+        assert hist_envio.user_agent == "SHM-TestAgent/1.0"
+
+        assert ForensicAuditLog.objects.filter(
+            contrato=self.contrato_expirado,
+            tipo_evento="SALDO_TRANSFERENCIA_ENVIO",
+            nivel_relevancia=NivelRelevanciaAudit.N1,
+        ).exists()
+        assert ForensicAuditLog.objects.filter(
+            contrato=self.contrato_novo,
+            tipo_evento="SALDO_TRANSFERENCIA_RECEBIMENTO",
+            nivel_relevancia=NivelRelevanciaAudit.N1,
+        ).exists()
+        assert ContratoAuditLog.objects.filter(contrato=self.contrato_expirado).exists()
+        assert ContratoAuditLog.objects.filter(contrato=self.contrato_novo).exists()
+
+    def test_p15_rollback_criar_contrato_e_http_400_padronizado(self):
+        """P15.4: rollback completo em criar_contrato (ADR-007) e HTTP 400 para entradas inválidas."""
+        from apps.contratos.services import ContratoService
+
+        total_antes = Contrato.objects.count()
+        with pytest.raises(Exception):
+            ContratoService.criar_contrato(
+                {
+                    "cliente": self.cliente_a.id,
+                    "horas_contratadas": "40.00",
+                    "resgatar_saldo_contrato_id": self.contrato_expirado.id,
+                    "resgatar_saldo_horas": "9999.00",  # excede saldo disponível -> falha
+                },
+                self.admin,
+            )
+        assert Contrato.objects.count() == total_antes
+
+        self.client.force_authenticate(user=self.admin)
+        # InvalidOperation ("abc") -> 400
+        assert self.client.post(
+            "/api/v1/saldo/transferir/",
+            {"contrato_origem": self.contrato_expirado.id, "contrato_destino": self.contrato_novo.id, "quantidade": "abc"},
+            format="json",
+        ).status_code == 400
+        # Contrato.DoesNotExist -> 400
+        assert self.client.post(
+            "/api/v1/saldo/reabastecer/",
+            {"contrato": 999999, "quantidade": "5.00", "motivo": "Teste contrato inexistente"},
+            format="json",
+        ).status_code == 400
+        # motivo obrigatório em reabastecer -> 400
+        assert self.client.post(
+            "/api/v1/saldo/reabastecer/",
+            {"contrato": self.contrato_novo.id, "quantidade": "5.00", "motivo": "   "},
+            format="json",
+        ).status_code == 400
+        # quantidade <= 0 explícita em migrar -> 400
+        assert self.client.post(
+            "/api/v1/saldo/migrar/",
+            {"contrato_origem": self.contrato_expirado.id, "contrato_destino": self.contrato_novo.id, "quantidade": "0"},
+            format="json",
+        ).status_code == 400
+        assert self.client.post(
+            "/api/v1/saldo/migrar/",
+            {"contrato_origem": self.contrato_expirado.id, "contrato_destino": self.contrato_novo.id, "quantidade": "-5"},
+            format="json",
+        ).status_code == 400

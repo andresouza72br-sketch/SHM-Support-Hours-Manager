@@ -1,4 +1,6 @@
+from django.conf import settings
 from rest_framework import serializers
+from apps.core.permissions import is_empresa_admin
 from apps.contratos.models import (
     Contrato,
     ContratoPDF,
@@ -129,6 +131,13 @@ class ContratoEmailNotificacaoSerializer(serializers.ModelSerializer):
             return obj.convidado_por.get_full_name() or obj.convidado_por.username
         return "Sistema"
 
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        request = self.context.get("request")
+        if not (getattr(settings, "DEBUG", False) and request and is_empresa_admin(request.user)):
+            data["token"] = None
+        return data
+
 class ContratoSerializer(serializers.ModelSerializer):
     cliente_nome = serializers.SerializerMethodField()
     cliente_logo = serializers.SerializerMethodField()
@@ -199,6 +208,9 @@ class ContratoSerializer(serializers.ModelSerializer):
         return obj.documentos.count() if hasattr(obj, "documentos") else 0
 
     def get_aceite_token(self, obj):
+        request = self.context.get("request")
+        if not (getattr(settings, "DEBUG", False) and request and is_empresa_admin(request.user)):
+            return None
         link = obj.aceite_links.order_by("-criado_em").first()
         return str(link.token) if link else None
 
@@ -211,28 +223,12 @@ class ContratoSerializer(serializers.ModelSerializer):
         return link.usado if link else False
 
     def get_creditos_migrados(self, obj):
-        from apps.saldo.models import HistoricoSaldo, TipoOperacaoSaldo
-        from django.db.models import Sum
-        total = (
-            HistoricoSaldo.objects.filter(
-                contrato=obj,
-                tipo_operacao__in=[TipoOperacaoSaldo.TRANSFERENCIA_RECEBIMENTO, TipoOperacaoSaldo.REABASTECIMENTO],
-            ).aggregate(total=Sum("quantidade"))["total"]
-            or 0
-        )
-        return float(total)
+        from apps.contratos.services import ContratoService
+        return ContratoService.calcular_ajustes_saldo(obj)["creditos_migrados"]
 
     def get_debitos_compensados(self, obj):
-        from apps.saldo.models import HistoricoSaldo, TipoOperacaoSaldo
-        from django.db.models import Sum
-        total = (
-            HistoricoSaldo.objects.filter(
-                contrato=obj,
-                tipo_operacao=TipoOperacaoSaldo.TRANSFERENCIA_ENVIO,
-            ).aggregate(total=Sum("quantidade"))["total"]
-            or 0
-        )
-        return float(abs(total))
+        from apps.contratos.services import ContratoService
+        return ContratoService.calcular_ajustes_saldo(obj)["debitos_compensados"]
 
 
 class ForensicAuditLogSerializer(serializers.ModelSerializer):

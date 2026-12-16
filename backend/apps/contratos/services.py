@@ -114,57 +114,60 @@ class ContratoService:
         )
 
         from apps.core.utils import get_client_ip, get_client_user_agent
+        from apps.contratos.forensic_service import ForensicAuditService
+        from apps.contratos.models import NivelRelevanciaAudit
         ip = get_client_ip(request) if request else ""
         ua = get_client_user_agent(request) if request else ""
 
-        ContratoAuditLog.objects.create(
-            contrato=contrato,
+        ForensicAuditService.registrar_evento(
             tipo_evento=TipoEventoContratoAudit.CRIACAO,
+            nivel_relevancia=NivelRelevanciaAudit.N1,
+            contrato=contrato,
             descricao=f"Contrato {contrato.numero} cadastrado no sistema por {usuario.get_full_name() or usuario.username} com franquia de {horas:.1f}h.",
+            justificativa=f"Criação formal do contrato {contrato.numero} com franquia de {horas:.1f}h",
             usuario=usuario,
+            dados_payload={
+                "contrato_id": contrato.id,
+                "numero": contrato.numero,
+                "cliente_id": contrato.cliente_id,
+                "horas_contratadas": str(horas),
+                "status": contrato.status,
+            },
             ip_origem=ip,
             user_agent=ua,
         )
 
-        # 1. Executar migração de saldo remanescente se solicitado (atômico)
+        # 1. Executar migração de saldo remanescente se solicitado (atômico — ADR-007: falha aborta criação)
         from apps.saldo.services import SaldoService
 
         resgatar_id = dados.get("resgatar_saldo_contrato_id")
         resgatar_horas = dados.get("resgatar_saldo_horas")
         if resgatar_id and resgatar_horas and float(resgatar_horas) > 0:
-            try:
-                SaldoService.migrar_saldo_contratos_vencidos(
-                    contrato_origem_id=int(resgatar_id),
-                    contrato_destino_id=contrato.id,
-                    quantidade=Decimal(str(resgatar_horas)),
-                    autor=usuario,
-                    motivo=f"Aproveitamento e resgate de saldo remanescente na abertura do contrato {contrato.numero}",
-                    ip_origem=ip,
-                    user_agent=ua,
-                )
-                contrato.refresh_from_db()
-            except Exception as migra_err:
-                import logging
-                logging.getLogger(__name__).error(f"Erro ao migrar saldo na abertura: {migra_err}", exc_info=True)
+            SaldoService.migrar_saldo_contratos_vencidos(
+                contrato_origem_id=int(resgatar_id),
+                contrato_destino_id=contrato.id,
+                quantidade=Decimal(str(resgatar_horas)),
+                autor=usuario,
+                motivo=f"Aproveitamento e resgate de saldo remanescente na abertura do contrato {contrato.numero}",
+                ip_origem=ip,
+                user_agent=ua,
+            )
+            contrato.refresh_from_db()
 
-        # 2. Executar compensação de saldo devedor se solicitado (atômico)
+        # 2. Executar compensação de saldo devedor se solicitado (atômico — ADR-007: falha aborta criação)
         compensar_id = dados.get("compensar_debito_contrato_id")
         compensar_horas = dados.get("compensar_debito_horas")
         if compensar_id and compensar_horas and float(compensar_horas) > 0:
-            try:
-                SaldoService.compensar_debito_contrato_anterior(
-                    contrato_novo_id=contrato.id,
-                    contrato_devedor_id=int(compensar_id),
-                    quantidade=Decimal(str(compensar_horas)),
-                    autor=usuario,
-                    motivo=f"Compensação e quitação de saldo devedor na abertura do contrato {contrato.numero}",
-                    ip_origem=ip,
-                    user_agent=ua,
-                )
-                contrato.refresh_from_db()
-            except Exception as comp_err:
-                import logging
-                logging.getLogger(__name__).error(f"Erro ao compensar débito na abertura: {comp_err}", exc_info=True)
+            SaldoService.compensar_debito_contrato_anterior(
+                contrato_novo_id=contrato.id,
+                contrato_devedor_id=int(compensar_id),
+                quantidade=Decimal(str(compensar_horas)),
+                autor=usuario,
+                motivo=f"Compensação e quitação de saldo devedor na abertura do contrato {contrato.numero}",
+                ip_origem=ip,
+                user_agent=ua,
+            )
+            contrato.refresh_from_db()
 
         aceite_link = AceiteLink.objects.create(
             contrato=contrato,
@@ -466,15 +469,28 @@ class ContratoService:
         contrato.data_aceite = agora
         contrato.save(update_fields=["status", "data_aceite", "atualizado_em"])
 
-        # Registro de Auditoria Forense do Aceite
+        # Registro de Auditoria Forense N1 Fail-Closed do Aceite (escrita dupla reflexa em ContratoAuditLog)
+        from apps.contratos.forensic_service import ForensicAuditService
+        from apps.contratos.models import NivelRelevanciaAudit
         gestor_info = contrato.gestor_nome or "Responsável pelo Contrato"
-        ContratoAuditLog.objects.create(
-            contrato=contrato,
+        ForensicAuditService.registrar_evento(
             tipo_evento=TipoEventoContratoAudit.ACEITE,
+            nivel_relevancia=NivelRelevanciaAudit.N1,
+            contrato=contrato,
             descricao=(
                 f"Aceite eletrônico do contrato {contrato.numero} formalizado com sucesso por '{gestor_info}' "
                 f"via Magic Link. Início dos trabalhos e uso da franquia de {contrato.horas_contratadas:.1f}h autorizados."
             ),
+            justificativa=f"Aceite eletrônico formalizado via Magic Link para o contrato {contrato.numero}",
+            usuario_nome=gestor_info,
+            usuario_email=contrato.gestor_email or "",
+            usuario_role="GESTOR_EXTERNO",
+            dados_payload={
+                "contrato_id": contrato.id,
+                "numero": contrato.numero,
+                "status": contrato.status,
+                "data_aceite": agora.isoformat(),
+            },
             ip_origem=ip,
             user_agent=ua,
         )
@@ -523,14 +539,80 @@ class ContratoService:
         }
 
     @staticmethod
+    def validar_encerramento(contrato: Contrato, status_destino: str) -> None:
+        """
+        Valida invariantes de encerramento formal (cancelar/concluir):
+        1. Bloqueia transições a partir de estados terminais (concluido <-> cancelado e re-execução).
+        2. Exige ausência de pedidos ou ciclos em aberto vinculados ao contrato.
+        """
+        from rest_framework.exceptions import ValidationError
+        from apps.pedidos.models import Pedido, StatusPedido
+        from apps.ciclos.models import Ciclo, StatusCiclo
+
+        if contrato.status == StatusContrato.CANCELADO:
+            raise ValidationError({"detail": "Este contrato já se encontra cancelado e não permite nova transição de encerramento."})
+        if contrato.status == StatusContrato.CONCLUIDO:
+            raise ValidationError({"detail": "Este contrato já se encontra concluído e não permite nova transição de encerramento."})
+
+        pedidos_abertos = (
+            Pedido.objects.filter(contrato=contrato)
+            .exclude(status__in=[StatusPedido.CONCLUIDO, StatusPedido.CANCELADO])
+            .count()
+        )
+        ciclos_abertos = (
+            Ciclo.objects.filter(pedido__contrato=contrato)
+            .exclude(status__in=[StatusCiclo.ACEITO, StatusCiclo.CANCELADO])
+            .count()
+        )
+        if pedidos_abertos > 0 or ciclos_abertos > 0:
+            raise ValidationError(
+                {
+                    "detail": (
+                        f"Não é possível alterar o contrato {contrato.numero} para '{status_destino}': "
+                        f"existem {pedidos_abertos} pedido(s) e {ciclos_abertos} ciclo(s) em aberto."
+                    )
+                }
+            )
+
+    @staticmethod
+    def calcular_ajustes_saldo(contrato: Contrato) -> dict:
+        """
+        Fonte única de verdade para apuração de créditos migrados/reabastecidos
+        e débitos compensados a partir de HistoricoSaldo.
+        """
+        from apps.saldo.models import HistoricoSaldo, TipoOperacaoSaldo
+        from django.db.models import Sum
+
+        qs_saldo = HistoricoSaldo.objects.filter(contrato=contrato)
+        creditos_migrados = float(
+            qs_saldo.filter(
+                tipo_operacao__in=[
+                    TipoOperacaoSaldo.TRANSFERENCIA_RECEBIMENTO,
+                    TipoOperacaoSaldo.REABASTECIMENTO,
+                ]
+            ).aggregate(total=Sum("quantidade"))["total"]
+            or 0
+        )
+        debitos_compensados = float(
+            abs(
+                qs_saldo.filter(
+                    tipo_operacao=TipoOperacaoSaldo.TRANSFERENCIA_ENVIO
+                ).aggregate(total=Sum("quantidade"))["total"]
+                or 0
+            )
+        )
+        return {
+            "creditos_migrados": creditos_migrados,
+            "debitos_compensados": debitos_compensados,
+        }
+
+    @staticmethod
     def obter_dados_extrato(contrato: Contrato) -> dict:
         """
         Retorna os dados consolidados de extrato do contrato:
         histórico de ciclos aceitos e apuração/conciliação financeira de saldo.
         """
         from apps.ciclos.models import Ciclo, StatusCiclo
-        from apps.saldo.models import HistoricoSaldo, TipoOperacaoSaldo
-        from django.db.models import Sum
 
         ciclos_aceitos = (
             Ciclo.objects.filter(pedido__contrato=contrato, status=StatusCiclo.ACEITO)
@@ -550,16 +632,9 @@ class ContratoService:
             for c in ciclos_aceitos
         ]
 
-        qs_saldo = HistoricoSaldo.objects.filter(contrato=contrato)
-        creditos_migrados = float(
-            qs_saldo.filter(
-                tipo_operacao=TipoOperacaoSaldo.TRANSFERENCIA_RECEBIMENTO
-            ).aggregate(total=Sum("quantidade"))["total"]
-            or 0
-        )
-        debitos_compensados = float(
-            abs(qs_saldo.filter(tipo_operacao=TipoOperacaoSaldo.TRANSFERENCIA_ENVIO).aggregate(total=Sum("quantidade"))["total"] or 0)
-        )
+        ajustes = ContratoService.calcular_ajustes_saldo(contrato)
+        creditos_migrados = ajustes["creditos_migrados"]
+        debitos_compensados = ajustes["debitos_compensados"]
 
         conciliacao = {
             "franquia_contratada": float(contrato.horas_contratadas),
@@ -773,13 +848,24 @@ class ContratoDocumentoService:
             enviado_por=usuario,
         )
 
-        ContratoAuditLog.objects.create(
-            contrato=contrato,
+        from apps.contratos.forensic_service import ForensicAuditService
+        from apps.contratos.models import NivelRelevanciaAudit
+        ForensicAuditService.registrar_evento(
             tipo_evento=TipoEventoContratoAudit.UPLOAD_DOCUMENTO,
+            nivel_relevancia=NivelRelevanciaAudit.N1,
+            contrato=contrato,
             descricao=f"Upload do documento '{nome_original}' ({doc.get_tipo_documento_display()}) realizado por {usuario.get_full_name() or usuario.username}.",
+            justificativa=f"Upload do documento '{nome_original}' no cofre do contrato {contrato.numero}",
             documento_nome=nome_original,
             documento_hash=hash_sha256,
             usuario=usuario,
+            dados_payload={
+                "documento_id": doc.id,
+                "nome_original": nome_original,
+                "tipo_documento": tipo_doc,
+                "tamanho_bytes": arquivo.size,
+                "hash_sha256": hash_sha256,
+            },
             ip_origem=ip,
             user_agent=ua,
         )
@@ -794,10 +880,39 @@ class ContratoDocumentoService:
         ip: str = "",
         ua: str = "",
     ) -> dict:
+        from apps.contratos.forensic_service import ForensicAuditService
+        from apps.contratos.models import NivelRelevanciaAudit
+
         nome = doc.nome_original
         tipo_disp = doc.get_tipo_documento_display()
         doc_hash = doc.hash_sha256
         contrato = doc.contrato
+        doc_id = doc.id
+
+        usuario_str = usuario.get_full_name() or usuario.username
+        role_str = usuario.get_role_display() if hasattr(usuario, "get_role_display") else ""
+        just_limpa = (justificativa or "").strip()
+        just_n1 = just_limpa if len(just_limpa) >= 10 else f"Exclusão documental: {just_limpa}"
+
+        ForensicAuditService.registrar_evento(
+            tipo_evento=TipoEventoContratoAudit.EXCLUSAO_DOCUMENTO,
+            nivel_relevancia=NivelRelevanciaAudit.N1,
+            contrato=contrato,
+            descricao=f"Documento '{nome}' ({tipo_disp}) excluído por {usuario_str} ({role_str}). Motivo: {just_limpa}",
+            justificativa=just_n1,
+            documento_nome=nome,
+            documento_hash=doc_hash,
+            usuario=usuario,
+            dados_payload={
+                "documento_id": doc_id,
+                "nome_original": nome,
+                "tipo_documento": tipo_disp,
+                "hash_sha256": doc_hash,
+                "justificativa": just_limpa,
+            },
+            ip_origem=ip,
+            user_agent=ua,
+        )
 
         if doc.arquivo:
             try:
@@ -805,22 +920,7 @@ class ContratoDocumentoService:
             except Exception:
                 pass
         doc.delete()
-
-        usuario_str = usuario.get_full_name() or usuario.username
-        role_str = usuario.get_role_display() if hasattr(usuario, "get_role_display") else ""
-
-        ContratoAuditLog.objects.create(
-            contrato=contrato,
-            tipo_evento=TipoEventoContratoAudit.EXCLUSAO_DOCUMENTO,
-            descricao=f"Documento '{nome}' ({tipo_disp}) excluído por {usuario_str} ({role_str}). Motivo: {justificativa}",
-            justificativa=justificativa,
-            documento_nome=nome,
-            documento_hash=doc_hash,
-            usuario=usuario,
-            ip_origem=ip,
-            user_agent=ua,
-        )
-        return {"nome": nome, "hash": doc_hash, "justificativa": justificativa}
+        return {"nome": nome, "hash": doc_hash, "justificativa": just_limpa}
 
     @staticmethod
     def verificar_integridade(doc: ContratoDocumento) -> dict:

@@ -249,6 +249,14 @@ def test_endpoint_destinatarios_extrato(contrato_alfa, usuario_admin):
 
 @pytest.mark.django_db
 def test_endpoint_enviar_extrato_email(contrato_alfa, usuario_admin):
+    ContratoEmailNotificacao.objects.create(
+        contrato=contrato_alfa,
+        email="financeiro@alfatech.com",
+        nome="Financeiro Alfa",
+        status=StatusConfirmacaoEmail.CONFIRMADO,
+        ativo=True,
+        expira_em=timezone.now() + timezone.timedelta(days=15),
+    )
     api_client = APIClient()
     api_client.force_authenticate(user=usuario_admin)
     payload = {
@@ -265,6 +273,14 @@ def test_endpoint_enviar_extrato_email(contrato_alfa, usuario_admin):
     data = response.json()
     assert data["sucesso"] is True
     assert "financeiro@alfatech.com" in data["destinatarios_enviados"]
+
+    # P16.1: destinatário não vinculado deve ser rejeitado com HTTP 400
+    resp_invalido = api_client.post(
+        f"/api/v1/contratos/{contrato_alfa.id}/enviar_extrato_email/",
+        data={"destinatarios": ["externo-nao-vinculado@evil.com"]},
+        format="json",
+    )
+    assert resp_invalido.status_code == 400
 
     # Verifica registro de auditoria
     audit = ContratoAuditLog.objects.filter(
@@ -429,3 +445,94 @@ def test_projecao_saldo_com_estouro_de_franquia(contrato_alfa, cliente_a, usuari
     pdf_bytes, _, _ = ExtratoPdfService.gerar_extrato_pdf(contrato_alfa, salvar=False)
     assert len(pdf_bytes) > 2000
     assert pdf_bytes.startswith(b"%PDF")
+
+
+@pytest.mark.django_db
+def test_p13_codigo_verificacao_distinto_do_hash_binario_e_header(contrato_alfa, ciclo_homologado, usuario_admin):
+    """P13.1: codigo_verificacao de conteúdo distinto do hash_sha256 do binário salvo em disco."""
+    import hashlib
+    from django.conf import settings
+
+    api_client = APIClient()
+    api_client.force_authenticate(user=usuario_admin)
+    response = api_client.get(f"/api/v1/contratos/{contrato_alfa.id}/extrato_pdf/")
+
+    assert response.status_code == 200
+    assert response.has_header("X-SHA256-Checksum")
+    assert response.has_header("X-Verification-Code")
+
+    hash_binario_header = response["X-SHA256-Checksum"]
+    codigo_verif_header = response["X-Verification-Code"]
+    assert len(hash_binario_header) == 64
+    assert len(codigo_verif_header) == 64
+    assert hash_binario_header != codigo_verif_header
+    assert hashlib.sha256(response.content).hexdigest() == hash_binario_header
+
+    reg = ExtratoOficialGerado.objects.filter(contrato=contrato_alfa).order_by("-criado_em").first()
+    assert reg is not None
+    assert reg.hash_sha256 == hash_binario_header
+    assert reg.codigo_verificacao == codigo_verif_header
+
+    caminho_disco = os.path.join(settings.MEDIA_ROOT, reg.arquivo.name)
+    assert os.path.exists(caminho_disco)
+    with open(caminho_disco, "rb") as f:
+        assert hashlib.sha256(f.read()).hexdigest() == reg.hash_sha256
+
+
+@pytest.mark.django_db
+def test_p13_multiplas_emissoes_mesmo_mes_nao_sobrescrevem_arquivo(contrato_alfa, usuario_admin):
+    """P13.2: timestamp + UUID no path em MEDIA_ROOT evita sobrescrita no mesmo mês."""
+    from django.conf import settings
+
+    _, reg1, nome1 = ExtratoPdfService.gerar_extrato_pdf(
+        contrato=contrato_alfa, origem="manual_download", usuario=usuario_admin, salvar=True
+    )
+    _, reg2, nome2 = ExtratoPdfService.gerar_extrato_pdf(
+        contrato=contrato_alfa, origem="manual_download", usuario=usuario_admin, salvar=True
+    )
+
+    assert nome1 != nome2
+    assert reg1.arquivo.name != reg2.arquivo.name
+    assert os.path.exists(os.path.join(settings.MEDIA_ROOT, reg1.arquivo.name))
+    assert os.path.exists(os.path.join(settings.MEDIA_ROOT, reg2.arquivo.name))
+
+
+@pytest.mark.django_db
+def test_p13_unificacao_creditos_migrados_serializer_e_extrato(contrato_alfa, usuario_admin):
+    """P13.3: creditos_migrados idêntico entre ContratoSerializer e ContratoService.obter_dados_extrato."""
+    from apps.contratos.serializers import ContratoSerializer
+    from apps.contratos.services import ContratoService
+    from apps.saldo.models import HistoricoSaldo, TipoOperacaoSaldo
+
+    HistoricoSaldo.objects.create(
+        contrato=contrato_alfa,
+        tipo_operacao=TipoOperacaoSaldo.TRANSFERENCIA_RECEBIMENTO,
+        quantidade=Decimal("10.00"),
+        saldo_resultante=Decimal("75.00"),
+        descricao="Migração de saldo anterior",
+        autor=usuario_admin,
+    )
+    HistoricoSaldo.objects.create(
+        contrato=contrato_alfa,
+        tipo_operacao=TipoOperacaoSaldo.REABASTECIMENTO,
+        quantidade=Decimal("5.50"),
+        saldo_resultante=Decimal("80.50"),
+        descricao="Reabastecimento adicional",
+        autor=usuario_admin,
+    )
+    HistoricoSaldo.objects.create(
+        contrato=contrato_alfa,
+        tipo_operacao=TipoOperacaoSaldo.TRANSFERENCIA_ENVIO,
+        quantidade=Decimal("-3.00"),
+        saldo_resultante=Decimal("77.50"),
+        descricao="Compensação de débito",
+        autor=usuario_admin,
+    )
+
+    dados_serializer = ContratoSerializer(contrato_alfa).data
+    dados_extrato = ContratoService.obter_dados_extrato(contrato_alfa)
+
+    assert dados_serializer["creditos_migrados"] == 15.5
+    assert dados_extrato["conciliacao"]["creditos_migrados"] == 15.5
+    assert dados_serializer["debitos_compensados"] == 3.0
+    assert dados_extrato["conciliacao"]["debitos_compensados"] == 3.0

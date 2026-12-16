@@ -1,5 +1,6 @@
 import os
 import io
+import uuid
 import base64
 import hashlib
 import logging
@@ -19,6 +20,7 @@ from apps.contratos.models import (
     ContratoAuditLog,
 )
 from apps.contratos.services import ContratoService
+from apps.core.canonical_json import sha256_canonical_json
 from apps.core.storage.sync import agendar_sincronizacao_arquivo
 
 logger = logging.getLogger(__name__)
@@ -466,7 +468,7 @@ class ExtratoPdfService:
             [
                 Paragraph(
                     f"<b>AUTENTICIDADE E INTEGRIDADE PERICIAL (SHA-256)</b><br/>"
-                    f"<font size=7 color='#475569'>Hash Criptográfico do Binário: </font>"
+                    f"<font size=7 color='#475569'>Código de Verificação de Conteúdo (RFC 8785): </font>"
                     f"<font size=7 name='Courier-Bold' color='#0F172A'>{hash_sha256}</font><br/>"
                     f"<font size=6 color='#64748B'>Padrão ABNT NBR ISO/IEC 27037 • Emitido em {emitido_em_formatado} via {branding_nome} ({branding_url})</font>",
                     styles['Normal']
@@ -565,7 +567,7 @@ class ExtratoPdfService:
             # Selo Forense
             stream.append("BT")
             stream.append("/F1 7 Tf")
-            stream.append(f"30 50 Td (SHM v2.5.0 - Selo Forense SHA-256: {hash_sha256}) Tj")
+            stream.append(f"30 50 Td (SHM v2.6.0 - Codigo de Verificacao Conteudo SHA-256: {hash_sha256}) Tj")
             stream.append(f"30 38 Td (Emissao: {_safe(data_emissao)} - ABNT NBR ISO/IEC 27037) Tj")
             stream.append("ET")
 
@@ -654,7 +656,9 @@ class ExtratoPdfService:
         agora = timezone.now()
         mes_ano_periodo = periodo or agora.strftime("%Y-%m")
         mes_ano_str = agora.strftime("%m-%Y")
-        nome_arquivo = f"Extrato-{contrato.numero}-{mes_ano_str}.pdf"
+        ts_unico = agora.strftime("%Y%m%d%H%M%S")
+        uid_curto = uuid.uuid4().hex[:8]
+        nome_arquivo = f"Extrato-{contrato.numero}-{mes_ano_str}-{ts_unico}-{uid_curto}.pdf"
 
         # Coleta de dados contábeis consolidados
         dados_extrato = ContratoService.obter_dados_extrato(contrato)
@@ -702,7 +706,41 @@ class ExtratoPdfService:
         branding_rep_ass_b64 = branding.obter_assinatura_base64()
         branding_msg_rodape = branding.mensagem_rodape_relatorio or ""
 
-        # Contexto para renderização do template
+        # Cálculo determinístico do Código de Verificação de Conteúdo (RFC 8785)
+        # Distinto do hash_final SHA-256 do arquivo binário em disco.
+        snapshot_conteudo = {
+            "contrato_id": contrato.id,
+            "contrato_numero": contrato.numero,
+            "periodo_referencia": mes_ano_periodo,
+            "emitido_em": agora.isoformat(),
+            "origem": str(origem),
+            "conciliacao": {
+                k: float(v) if isinstance(v, Decimal) else v
+                for k, v in conciliacao.items()
+            },
+            "ciclos": [
+                {
+                    "id": c.get("id"),
+                    "pedido_protocolo": c.get("pedido_protocolo"),
+                    "tipo": c.get("tipo"),
+                    "horas_realizadas": float(c.get("horas_realizadas", 0) or 0),
+                    "aceito_em": (
+                        c["aceito_em"].isoformat()
+                        if hasattr(c.get("aceito_em"), "isoformat")
+                        else (str(c.get("aceito_em")) if c.get("aceito_em") else None)
+                    ),
+                }
+                for c in historico_ciclos
+            ],
+            "projecao_saldo": {
+                k: float(v) if isinstance(v, Decimal) else v
+                for k, v in projecao_saldo.items()
+            },
+        }
+        codigo_verificacao = sha256_canonical_json(snapshot_conteudo)
+        codigo_resumido = f"{codigo_verificacao[:16]}...{codigo_verificacao[-8:]}"
+
+        # Contexto para renderização do template (passagem única)
         contexto = {
             "contrato": contrato,
             "cliente_nome": cliente_nome,
@@ -727,32 +765,25 @@ class ExtratoPdfService:
             "ciclos": historico_ciclos,
             "projecao_saldo": projecao_saldo,
             "demandas_em_andamento": demandas_em_andamento,
-            "hash_sha256": "0" * 64,  # Placeholder inicial
-            "hash_resumido": "CALCULANDO...",
+            "codigo_verificacao": codigo_verificacao,
+            "codigo_verificacao_resumido": codigo_resumido,
+            "hash_sha256": codigo_verificacao,
+            "hash_resumido": codigo_resumido,
             "emitido_em": agora,
             "emitido_em_formatado": timezone.localtime(agora).strftime("%d/%m/%Y às %H:%M:%S"),
             "origem_descricao": origem_desc,
             "emitido_por_nome": emitido_por_nome,
         }
 
-        # Primeira compilação para obter o hash
-        html_preliminar = render_to_string("contratos/extrato_oficial.html", contexto)
-        pdf_preliminar = cls.compilar_html_para_pdf(html_preliminar, contexto)
-        hash_sha256 = hashlib.sha256(pdf_preliminar).hexdigest()
-
-        # Segunda renderização com o hash SHA-256 definitivo embutido no HTML
-        contexto["hash_sha256"] = hash_sha256
-        contexto["hash_resumido"] = f"{hash_sha256[:16]}...{hash_sha256[-8:]}"
-
         html_final = render_to_string("contratos/extrato_oficial.html", contexto)
         pdf_bytes = cls.compilar_html_para_pdf(html_final, contexto)
 
-        # Recalcula o hash do binário final gerado
+        # Hash SHA-256 exato do binário final salvo em disco (distinto do codigo_verificacao)
         hash_final = hashlib.sha256(pdf_bytes).hexdigest()
 
         extrato_registro = None
         if salvar:
-            # Caminho determinístico local na VPS
+            # Caminho determinístico local na VPS (com nome único por emissão)
             cliente_id_str = str(cliente.id) if cliente else "geral"
             contrato_id_str = str(contrato.id)
             caminho_relativo = os.path.join(
@@ -768,6 +799,7 @@ class ExtratoPdfService:
                 contrato=contrato,
                 periodo_referencia=mes_ano_periodo,
                 hash_sha256=hash_final,
+                codigo_verificacao=codigo_verificacao,
                 horas_contratadas=Decimal(str(conciliacao.get("franquia_contratada", 0))),
                 horas_consumidas=Decimal(str(conciliacao.get("consumo_acumulado", 0))),
                 saldo_disponivel=Decimal(str(conciliacao.get("saldo_disponivel", 0))),
@@ -793,12 +825,15 @@ class ExtratoPdfService:
             ContratoAuditLog.objects.create(
                 contrato=contrato,
                 tipo_evento=tipo_evento,
-                descricao=f"Extrato Oficial em PDF gerado ({origem_desc}) por {usuario_str} ({role_str}). Hash: {hash_final[:16]}...",
+                descricao=(
+                    f"Extrato Oficial em PDF gerado ({origem_desc}) por {usuario_str} ({role_str}). "
+                    f"Hash Binário: {hash_final[:16]}... | Cód. Verificação: {codigo_verificacao[:16]}..."
+                ),
                 documento_nome=nome_arquivo,
                 documento_hash=hash_final,
                 usuario=usuario,
                 ip_origem=ip or "127.0.0.1",
-                user_agent=ua or "SHM-Engine/2.5.0",
+                user_agent=ua or "SHM-Engine/2.6.0",
             )
 
             # Agendamento assíncrono para o Google Drive corporativo (RN-15)
