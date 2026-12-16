@@ -12,6 +12,10 @@ Peritos judiciais, auditores de compliance e assistentes técnicos frequentement
 3. **Scroll Suave Amortecido:** Deslocamento animado por cálculo de coordenada com compensação exata do cabeçalho fixo (`headerOffset = 84px`) e trava anti-concorrência no Scrollspy (`isManualScrollRef`).
 4. **Utilitário Pericial em Python Puro (`verificador_independente.py`):** Distribuição do código-fonte completo diretamente pelo frontend, permitindo download e execução offline com zero dependências externas (`pip`).
 
+## Alternativas Consideradas
+- **Disponibilizar apenas manual estático em PDF ou Wiki autenticada (`🟡 INFERIDO`):** Descartado por exigir credenciais de acesso para peritos externos e não entregar o código do verificador offline diretamente.
+- **Verificador dependente de bibliotecas externas (`pip install`) (`🟡 INFERIDO`):** Descartado para permitir auditoria em estações *air-gapped* usando apenas Python 3 padrão.
+
 ## Consequências
 - **Positivas:** Atendimento pleno ao princípio da "Inversão da Caixa-Preta" e padrão de craft visual e usabilidade excepcional na leitura de evidências.
 - **Trade-offs:** Manutenção do utilitário Python sincronizado caso ocorra evolução do algoritmo de serialização RFC 8785.

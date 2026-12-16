@@ -20,6 +20,10 @@ Durante a evolução da plataforma e adição do módulo de auditoria forense co
 4. **Governança de Notificações:**
    - Padronização do título da página de configurações de notificações para "Governança de Notificações APP-In & Envio de E-mails", assegurando clareza sobre o escopo multicanal das regras de entrega e supressão.
 
+## Alternativas Consideradas
+- **Manter auditoria forense e integrações externas unificadas em abas dentro de `ConfiguracoesSistemaPage` (`🟡 INFERIDO`):** Descartado por causar confusão operacional entre ações de leitura pericial e alteração de credenciais/configurações.
+- **Exibir trilha hash-chaining apenas nos logs técnicos ou Django Admin (`🟡 INFERIDO`):** Descartado por privar auditores e gestores de uma estação visual dedicada dentro da SPA.
+
 ## Consequências
 - **Positivas:**
   - Auditores e administradores contam com uma estação pericial isolada e intuitiva.

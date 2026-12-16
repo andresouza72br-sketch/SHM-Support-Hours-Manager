@@ -17,6 +17,10 @@ O sistema SHM dependia de renderização pelo navegador com `window.print()` par
 3. Implementar a regra de negócio `RN-08` do Raio-X em Tempo Real: apurar compulsoriamente todas as demandas em andamento (orçamentos pendentes, atendimentos em execução e entregas aguardando aceite) e calcular o **Saldo Projetado Pós-Aceites**, disparando alerta ostensivo em caso de projeção de estouro.
 4. Implementar comando administrativo `enviar_extratos_mensais` para faturamento e despacho automatizado no 1º dia útil de cada mês.
 
+## Alternativas Consideradas
+- **Manter `window.print()` no navegador com CSS `@media print` (`🟢 CONFIRMADO`):** Descartado pela inconsistência de layout entre browsers e impossibilidade de calcular SHA-256 oficial no servidor.
+- **Usar apenas WeasyPrint sem fallback (`🟡 INFERIDO`):** Descartado pelo risco de indisponibilidade em ambientes Windows/containers enxutos sem bibliotecas nativas Cairo/Pango/GTK.
+
 ## Consequências
 - Extratos com precisão tipográfica milimétrica em qualquer ambiente de hospedagem.
 - Prova pericial autônoma com rastreabilidade forense indelével.

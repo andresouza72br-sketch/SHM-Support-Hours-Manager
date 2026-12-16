@@ -14,6 +14,10 @@ Implementar uma trilha de auditoria forense baseada em encadeamento criptográfi
 4. **Selo Noturno Diário (`AuditDailySeal`):** Fechamento diário consolidando o digest final de cada partição às 23:59:59.
 5. **Enquadramento Legal:** Conformidade com a Cadeia de Custódia de Vestígios Digitais do Código de Processo Penal (CPP arts. 158-A a 158-F) e presunção de autenticidade (CPC 411/422).
 
+## Alternativas Consideradas
+- **Logs tradicionais em tabela relacional mutável sem encadeamento criptográfico (`🟡 INFERIDO`):** Descartado por não oferecer prova matemática contra manipulação administrativa direta no banco.
+- **Blockchain pública ou serviço externo pago de timestamping (`🟡 INFERIDO`):** Descartado por custo recorrente, latência e exposição desnecessária de metadados em ambiente B2B fechado.
+
 ## Consequências
 - **Positivas:** Prova material matemática incontestável em litígios; soberania pericial sem dependência de terceiros ou confiança cega no operador do sistema.
 - **Trade-offs:** Exigência de locks pessimistas por partição durante a gravação para manter a monotonicidade sequencial estrita.

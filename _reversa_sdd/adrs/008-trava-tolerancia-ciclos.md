@@ -19,3 +19,5 @@ Em contratos sob regime de banco de horas com orçamentação atômica prévia, 
 ## Consequências
 - **Positivas:** Previsibilidade financeira para o tomador, diminuição drástica de contestações de aceite e documentação formal do motivo de desvios.
 - **Negativas:** Exige preenchimento de justificativa pelo técnico em casos de estouro de horas.
+
+> **Nota de Reconciliação (`2026-12-16` — `_reversa_sdd/questions.md#pergunta-12`):** Validado pelo usuário que a trava de +30% deve ser exigida **também em `solicitar_aceite`** (além de `aceitar_ciclo`), alinhando a implementação ao item 2 desta ADR. A reconciliação conceitual com a antiga decisão `Q-01` (exigência de aditivo prévio acima de +30% vs `justificativa_excedente` + auditoria forense N1 atual) permanece registrada como ponto moderado (🟡) em `_reversa_sdd/gaps.md`.

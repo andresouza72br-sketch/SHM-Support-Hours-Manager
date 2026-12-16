@@ -16,6 +16,10 @@ Isso impedia a personalização para diferentes prestadoras de serviços de supo
 6. Garantir o **Princípio da Não-Retroatividade Forense**: novos dados de branding afetam unicamente emissões futuras; arquivos PDF já gravados e com hash SHA-256 no passado permanecem inalterados (ISO/IEC 27037).
 7. Proteger o endpoint administrativo `/api/v1/admin/branding/` com controle de privilégio estrito para `EMPRESA_ADMIN` e superusuários (RBAC).
 
+## Alternativas Consideradas
+- **Manter dados institucionais em variáveis de ambiente (`.env`) ou hardcoded no frontend/templates (`🟢 CONFIRMADO`):** Descartado por exigir deploy/recompilação a cada alteração cadastral e inviabilizar upload dinâmico de rubrica e logotipo.
+- **Permitir múltiplos perfis de branding sem trava singleton (`🟡 INFERIDO`):** Descartado por introduzir ambiguidade sobre qual identidade oficial chancelaria os extratos PDF.
+
 ## Consequências
 - Personalização total do sistema sem necessidade de alterações no código.
 - Extratos de prestação de contas com chancela pericial completa e representação jurídica válida.
