@@ -606,9 +606,13 @@ class ContratoViewSet(viewsets.ModelViewSet):
             "demandas_em_andamento": extrato_dados.get("demandas_em_andamento", {}),
         })
 
+from apps.core.throttling import MagicLinkRateThrottle
+
+
 class AceiteContratoView(APIView):
     authentication_classes = []
     permission_classes = [permissions.AllowAny]
+    throttle_classes = [MagicLinkRateThrottle]
 
     def get(self, request, token):
         from django.utils import timezone
@@ -665,6 +669,7 @@ class ConfirmarEmailNotificacaoView(APIView):
     """
     authentication_classes = []
     permission_classes = [permissions.AllowAny]
+    throttle_classes = [MagicLinkRateThrottle]
 
     def get(self, request, token):
         from apps.contratos.models import ContratoEmailNotificacao
@@ -729,6 +734,7 @@ class RecusarEmailNotificacaoView(APIView):
     """
     authentication_classes = []
     permission_classes = [permissions.AllowAny]
+    throttle_classes = [MagicLinkRateThrottle]
 
     def post(self, request, token):
         from apps.contratos.email_service import ContratoEmailNotificacaoService

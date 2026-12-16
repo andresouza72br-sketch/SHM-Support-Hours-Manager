@@ -48,3 +48,13 @@ test('P19.2: App.tsx protege rotas /admin/* com EmpresaRoute e AuthContext limpa
   assert.match(clientSrc, /export const AUTH_EXPIRED_EVENT = 'shm:auth-expired'/)
   assert.match(authSrc, /window\.addEventListener\(AUTH_EXPIRED_EVENT/)
 })
+
+test('GAP-X02: App.tsx usa React.lazy e Suspense para rotas secundárias e CicloCarousel foi modularizado', () => {
+  const appSrc = readFileSync(resolve(import.meta.dirname, '../App.tsx'), 'utf-8')
+  assert.match(appSrc, /lazy\(\s*\(\)\s*=>\s*import\(/)
+  assert.match(appSrc, /<Suspense\s+fallback=/)
+
+  const carouselSrc = readFileSync(resolve(import.meta.dirname, '../components/ciclos/CicloCarousel.tsx'), 'utf-8')
+  assert.match(carouselSrc, /from '\.\/carousel\/CommentSection'/)
+  assert.ok(carouselSrc.split('\n').length < 1200, 'CicloCarousel.tsx deve ter menos de 1200 linhas após extração')
+})

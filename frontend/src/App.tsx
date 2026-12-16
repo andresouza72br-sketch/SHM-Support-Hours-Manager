@@ -1,30 +1,40 @@
-import React from 'react'
+import React, { Suspense, lazy } from 'react'
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom'
 import { ThemeProvider } from './contexts/ThemeContext'
 import { AuthProvider, useAuth } from './contexts/AuthContext'
 import { ToastProvider } from './contexts/ToastContext'
 import { LoginPage } from './pages/LoginPage'
 import { DashboardPage } from './pages/DashboardPage'
-import { DetalhePedidoPage } from './pages/DetalhePedidoPage'
-import { NovoPedidoPage } from './pages/NovoPedidoPage'
-import { ExtratoContratoPage } from './pages/ExtratoContratoPage'
-import { AdminDashboardPage } from './pages/AdminDashboardPage'
-import { AnalisePedidoPage } from './pages/AnalisePedidoPage'
-import { ExecucaoCicloPage } from './pages/ExecucaoCicloPage'
-import { ContratosPage } from './pages/ContratosPage'
-import { ClientesPage } from './pages/ClientesPage'
-import { MagicLinkPage } from './pages/MagicLinkPage'
-import { ConfirmarNotificacaoPage } from './pages/ConfirmarNotificacaoPage'
-import { AceiteContratoPage } from './pages/AceiteContratoPage'
-import { AceiteClientePage } from './pages/AceiteClientePage'
-import { ConfiguracoesNotificacoesPage } from './pages/ConfiguracoesNotificacoesPage'
-import { DocumentacaoAuditoriaPage } from './pages/DocumentacaoAuditoriaPage'
-import { DocumentacaoStoragePage } from './pages/DocumentacaoStoragePage'
-import { SchedulePage } from './pages/SchedulePage'
-import { PerfilPage } from './pages/PerfilPage'
-import { ConfiguracoesSistemaPage } from './pages/ConfiguracoesSistemaPage'
-import { LogHashChainingPage } from './pages/LogHashChainingPage'
-import { ConfiguracoesBrandingPage } from './pages/ConfiguracoesBrandingPage'
+
+// Lazy-loading das rotas secundárias para reduzir o bundle inicial da SPA (GAP-X02)
+const DetalhePedidoPage = lazy(() => import('./pages/DetalhePedidoPage').then(m => ({ default: m.DetalhePedidoPage })))
+const NovoPedidoPage = lazy(() => import('./pages/NovoPedidoPage').then(m => ({ default: m.NovoPedidoPage })))
+const ExtratoContratoPage = lazy(() => import('./pages/ExtratoContratoPage').then(m => ({ default: m.ExtratoContratoPage })))
+const AdminDashboardPage = lazy(() => import('./pages/AdminDashboardPage').then(m => ({ default: m.AdminDashboardPage })))
+const AnalisePedidoPage = lazy(() => import('./pages/AnalisePedidoPage').then(m => ({ default: m.AnalisePedidoPage })))
+const ExecucaoCicloPage = lazy(() => import('./pages/ExecucaoCicloPage').then(m => ({ default: m.ExecucaoCicloPage })))
+const ContratosPage = lazy(() => import('./pages/ContratosPage').then(m => ({ default: m.ContratosPage })))
+const ClientesPage = lazy(() => import('./pages/ClientesPage').then(m => ({ default: m.ClientesPage })))
+const MagicLinkPage = lazy(() => import('./pages/MagicLinkPage').then(m => ({ default: m.MagicLinkPage })))
+const ConfirmarNotificacaoPage = lazy(() => import('./pages/ConfirmarNotificacaoPage').then(m => ({ default: m.ConfirmarNotificacaoPage })))
+const AceiteContratoPage = lazy(() => import('./pages/AceiteContratoPage').then(m => ({ default: m.AceiteContratoPage })))
+const AceiteClientePage = lazy(() => import('./pages/AceiteClientePage').then(m => ({ default: m.AceiteClientePage })))
+const ConfiguracoesNotificacoesPage = lazy(() => import('./pages/ConfiguracoesNotificacoesPage').then(m => ({ default: m.ConfiguracoesNotificacoesPage })))
+const DocumentacaoAuditoriaPage = lazy(() => import('./pages/DocumentacaoAuditoriaPage').then(m => ({ default: m.DocumentacaoAuditoriaPage })))
+const DocumentacaoStoragePage = lazy(() => import('./pages/DocumentacaoStoragePage').then(m => ({ default: m.DocumentacaoStoragePage })))
+const SchedulePage = lazy(() => import('./pages/SchedulePage').then(m => ({ default: m.SchedulePage })))
+const PerfilPage = lazy(() => import('./pages/PerfilPage').then(m => ({ default: m.PerfilPage })))
+const ConfiguracoesSistemaPage = lazy(() => import('./pages/ConfiguracoesSistemaPage').then(m => ({ default: m.ConfiguracoesSistemaPage })))
+const LogHashChainingPage = lazy(() => import('./pages/LogHashChainingPage').then(m => ({ default: m.LogHashChainingPage })))
+const ConfiguracoesBrandingPage = lazy(() => import('./pages/ConfiguracoesBrandingPage').then(m => ({ default: m.ConfiguracoesBrandingPage })))
+
+function PageLoader() {
+  return (
+    <div className="min-h-screen flex items-center justify-center font-bold text-slate-400">
+      Carregando SHM...
+    </div>
+  )
+}
 
 
 
@@ -58,6 +68,7 @@ export default function App() {
       <BrowserRouter>
         <ToastProvider>
           <AuthProvider>
+            <Suspense fallback={<PageLoader />}>
             <Routes>
               <Route path="/" element={<Navigate to="/dashboard" replace />} />
               <Route path="/login" element={<PublicOnlyRoute><LoginPage /></PublicOnlyRoute>} />
@@ -104,6 +115,7 @@ export default function App() {
               <Route path="/publico/ciclo/:token" element={<MagicLinkPage />} />
               <Route path="*" element={<Navigate to="/dashboard" replace />} />
             </Routes>
+            </Suspense>
           </AuthProvider>
         </ToastProvider>
       </BrowserRouter>

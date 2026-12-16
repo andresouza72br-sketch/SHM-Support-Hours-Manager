@@ -404,6 +404,9 @@ class ClienteViewSet(viewsets.ModelViewSet):
         })
 
 
+from apps.core.throttling import MagicLinkRateThrottle
+
+
 class AceiteClienteView(APIView):
     """
     Endpoint público para consulta, revisão e formalização de aprovação de cadastro
@@ -411,6 +414,7 @@ class AceiteClienteView(APIView):
     """
     authentication_classes = []
     permission_classes = [permissions.AllowAny]
+    throttle_classes = [MagicLinkRateThrottle]
 
     def get(self, request, token):
         link = ClienteAceiteLink.objects.select_related("cliente").filter(token=token).first()

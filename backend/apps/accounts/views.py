@@ -82,9 +82,12 @@ class GoogleAuthView(APIView):
             status=status.HTTP_200_OK,
         )
 
+from apps.core.throttling import MagicLinkRateThrottle
+
 class PasswordlessRequestView(APIView):
     authentication_classes = []
     permission_classes = [permissions.AllowAny]
+    throttle_classes = [MagicLinkRateThrottle]
 
     def post(self, request):
         email = request.data.get("email", "").strip()
@@ -101,6 +104,7 @@ class PasswordlessRequestView(APIView):
 class PasswordlessVerifyView(APIView):
     authentication_classes = []
     permission_classes = [permissions.AllowAny]
+    throttle_classes = [MagicLinkRateThrottle]
 
     def post(self, request):
         token_str = request.data.get("token")

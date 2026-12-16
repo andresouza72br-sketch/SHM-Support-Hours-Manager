@@ -274,9 +274,13 @@ class CicloViewSet(viewsets.ModelViewSet):
         return Response(AvaliacaoCicloSerializer(res["avaliacao"]).data, status=status.HTTP_200_OK)
 
 
+from apps.core.throttling import MagicLinkRateThrottle
+
+
 class MagicLinkCicloView(APIView):
     authentication_classes = []
     permission_classes = [permissions.AllowAny]
+    throttle_classes = [MagicLinkRateThrottle]
 
     def get(self, request, token):
         magic_link = CicloMagicLinkService.resolver_magic_link(token)
