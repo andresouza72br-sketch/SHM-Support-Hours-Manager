@@ -1,29 +1,18 @@
-# Fluxograma — Notificações: Algoritmo de Supressão para o Autor da Ação (Feature 003)
+# Fluxograma — Regra de Supressão para o Autor (`nao_enviar_autor`)
 
-> Função: `NotificacaoConfigService.resolver_destinatarios_evento` e `NotificacaoService.criar_notificacao`
+> Gerado pelo **Reversa Archaeologist** em 2026-12-15  
+> Confiança: 🟢 CONFIRMADO (`backend/apps/notificacoes/config_service.py:660-702`, `services.py:89-92,155-158,401-404,420-429`)
 
 ```mermaid
 flowchart TD
-    Inicio([Início da Resolução de Destinatários]) --> ObterAutor[Identifica autor da ação / request.user]
-    
-    subgraph InApp_Sininho [Canal In-App: Invariante Estrita Universal]
-        ObterAutor --> CheckUserInApp{autor is authenticated?}
-        CheckUserInApp -- Sim --> RemoveSininho[destinatarios_in_app.discard autor]
-        CheckUserInApp -- Não --> MantemInApp[destinatarios_in_app inalterado]
-        RemoveSininho --> GravaNotif[Grava Notification apenas para terceiros]
-        MantemInApp --> GravaNotif
-    end
-    
-    subgraph Email_SMTP [Canal E-mail: Resolução Declarativa com Toggle]
-        ObterAutor --> ConsultaFlag{config.nao_enviar_autor == True?}
-        ConsultaFlag -- Não --> RetornaEmails[Retorna lista completa de destinatários e CC]
-        ConsultaFlag -- Sim --> ExpurgarUsuarios[destinatarios_usuarios = [u for u in destinatarios_usuarios if u.id != autor.id]]
-        ExpurgarUsuarios --> NormalizarCC[autor_email = autor.email.strip.lower]
-        NormalizarCC --> ExpurgarCC[emails_cc = [email for email in emails_cc if email.strip.lower != autor_email]]
-        ExpurgarCC --> RetornaFiltrados[Retorna destinatários e CC limpos de auto-notificação]
-    end
-    
-    GravaNotif --> Fim([Fim da Operação])
-    RetornaEmails --> Fim
-    RetornaFiltrados --> Fim
+    A["Ação disparada por autor autenticado"] --> B["NotificacaoConfigService.resolver_destinatarios_evento"]
+    B --> C{"cfg.nao_enviar_autor == True?"}
+    C -->|"Sim"| D["Remove autor de destinatarios_usuarios e autor.email de emails_cc_filtrados"]
+    C -->|"Não"| E["Mantém autor em destinatarios_usuarios e CCs"]
+    D --> F["NotificacaoService prepara Notification (in-app)"]
+    E --> F
+    F --> G["Filtro hardcoded no in-app: remove dest.id == autor.id mesmo se nao_enviar_autor=False"]
+    G --> H{"Evento de ciclo com email_grupo?"}
+    H -->|"Sim"| I["_obter_destinatarios_email_por_grupo usa nao_enviar_autor para descartar autor do e-mail"]
+    H -->|"Não"| J["Usa destinatarios_set (já filtrado conforme nao_enviar_autor) para e-mail"]
 ```

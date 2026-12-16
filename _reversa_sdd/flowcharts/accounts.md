@@ -1,21 +1,31 @@
-# Fluxograma do Módulo Accounts
+# Fluxograma Geral — Módulo `accounts`
+
+> Gerado pelo **Reversa Archaeologist** em 2026-12-15  
+> Confiança: 🟢 CONFIRMADO (`backend/apps/accounts/views.py`, `services.py`, `urls.py`)
 
 ```mermaid
 flowchart TD
-    A[Início: Tentativa de Login] --> B{Método de Autenticação}
-    B -->|Credenciais JWT| C[POST /api/v1/auth/login/]
-    B -->|Magic Link| D[POST /api/v1/auth/magic-login/]
-    B -->|Google OAuth| E[POST /api/v1/auth/google/]
-    C --> F{Usuário & Senha Válidos?}
-    F -- Sim --> G[Emite Token JWT Access + Refresh]
-    F -- Não --> H[Retorna 401 Unauthorized]
-    D --> I[Gera Token UUIDv4 & Envia E-mail]
-    I --> J[Usuário Clica no Link]
-    J --> K[POST /api/v1/auth/magic-login/confirmar/]
-    K --> G
-    E --> L[Valida ID Token no Google]
-    L --> M{Usuário Existe?}
-    M -- Sim --> G
-    M -- Não --> N[Provisiona Usuário ou Recusa conforme Domínio]
-    N --> G
+    A["Cliente / SPA envia requisição para /api/v1/auth/"] --> B{"Qual endpoint?"}
+
+    B -->|"POST token/ ou token/refresh/"| C["SimpleJWT TokenObtainPairView / TokenRefreshView"]
+    C --> D["Emite ou rotaciona Access 60m + Refresh 7d com Blacklist"]
+
+    B -->|"POST google/"| E["GoogleAuthView -> AuthService.autenticar_google"]
+    E --> F{"E-mail verificado, cadastrado e ativo?"}
+    F -->|"Não"| G["Retorna 400 ou 403 user_not_found / user_inactive"]
+    F -->|"Sim"| H["Sincroniza avatar e nome se vazio + emite JWT"]
+
+    B -->|"POST magic-link/request/"| I["PasswordlessRequestView -> solicitar_magic_login"]
+    I --> J{"Usuário ativo encontrado?"}
+    J -->|"Não"| K["Retorna 404"]
+    J -->|"Sim"| L["Cria PasswordlessLoginToken 15 min + envia e-mail HTML"]
+
+    B -->|"POST magic-link/verify/"| M["PasswordlessVerifyView -> verificar_magic_login"]
+    M --> N{"Token válido, não usado e não expirado?"}
+    N -->|"Não"| O["Retorna 400, 404, 409 ou 410"]
+    N -->|"Sim"| P["Marca usado=True, grava IP/UA + emite JWT"]
+
+    B -->|"GET me/ ou GET/POST users/"| Q{"Permissão RBAC"}
+    Q -->|"GET me/ ou GET users/"| R["Exige IsAuthenticated"]
+    Q -->|"POST users/"| S["Exige IsEmpresaAdmin -> UserCreateSerializer"]
 ```

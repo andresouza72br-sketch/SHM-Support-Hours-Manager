@@ -1,42 +1,21 @@
-# Fluxograma do Módulo Schedule — Agendamento de Reuniões e Google Meet
+# Fluxograma Geral — Módulo `schedule`
 
-> Mapeamento de Engenharia Reversa — SHM 2.5  
-> Escala de Confiança: 🟢 CONFIRMADO (Extraído de `backend/apps/schedule/`)
+> Gerado pelo **Reversa Archaeologist** em 2026-12-15  
+> Confiança: 🟢 CONFIRMADO (`backend/apps/schedule/models.py`, `services.py`, `google_service.py`, `views.py`)
 
 ```mermaid
 flowchart TD
-    Start([Início: Solicitação de Agendamento]) --> ValAuth{Usuário Autenticado?}
-    ValAuth -- Não --> ErrAuth[HTTP 401 Unauthorized]
-    ValAuth -- Sim --> ValRole{Papel do Usuário}
-
-    ValRole -- Cliente --> RestrictClient[Obriga cliente = user.cliente]
-    ValRole -- Empresa Admin / Técnico --> AllowAnyClient[Pode selecionar qualquer cliente]
-
-    RestrictClient --> ValData{data_inicio no futuro?}
-    AllowAnyClient --> ValData
-
-    ValData -- Não --> ErrData[HTTP 400: Data deve ser no futuro]
-    ValData -- Sim --> CalcTermino[Calcula data_fim = data_inicio + duracao_minutos]
-
-    CalcTermino --> SyncGoogle{sincronizar_google = True?}
-    SyncGoogle -- Sim --> GoogleCall[Chama GoogleCalendarService.criar_evento]
-    GoogleCall --> GoogleMeet[Gera google_meet_link e google_event_id]
-    SyncGoogle -- Não --> NoGoogle[google_meet_link = null]
-
-    GoogleMeet --> CreateAgendamento[Grava shm_agendamento em banco]
-    NoGoogle --> CreateAgendamento
-
-    CreateAgendamento --> CreateParts[Cria Participantes: Organizador, Técnicos e Clientes]
-    CreateParts --> CreateReminders[Programa 3 Lembretes: 24h, 30m e 15m antes]
-
-    CreateReminders --> NotifGov[Consulta NotificacaoConfigService: SCHEDULE_AGENDAMENTO_CRIADO]
-    NotifGov --> AuthorCheck{nao_enviar_autor = True?}
-    AuthorCheck -- Sim --> SuppressAuthor[Remove organizador das notificações in-app e e-mail]
-    AuthorCheck -- Não --> KeepAuthor[Mantém organizador na lista]
-
-    SuppressAuthor --> DispatchNotifs[Dispara In-App + E-mails HTML com Link do Meet]
-    KeepAuthor --> DispatchNotifs
-
-    DispatchNotifs --> ForensicAudit[Grava ForensicAuditLog: EVENTO_SCHEDULE_CRIADO com RFC 8785]
-    ForensicAudit --> ReturnSuccess[HTTP 201 Created: Retorna AgendamentoDetailSerializer]
+    A["Requisição em /api/v1/schedule/ ou CLI"] --> B{"Rota / Origem"}
+    B -->|"POST /agendamentos/"| C["ScheduleService.criar_agendamento"]
+    C --> D["Cria Agendamento + Participantes + 3 Lembretes (24h, 30m, 15m)"]
+    D --> E["Registra TimelineEvent (se pedido) + GoogleCalendarService.criar_evento"]
+    E --> F["NotificacaoConfigService (in-app + e-mail) + ForensicAuditLog N2"]
+    B -->|"PATCH /agendamentos/{id}/"| G["ScheduleService.atualizar_agendamento"]
+    G --> H{"data_inicio alterada?"}
+    H -->|"Sim"| I["Recalcula lembretes + TimelineEvent + notifica remarcação + PATCH Google"]
+    H -->|"Não"| J["ForensicAuditLog ATUALIZADO + PATCH Google"]
+    B -->|"POST /agendamentos/{id}/cancelar/"| K["ScheduleService.cancelar_agendamento"]
+    K --> L["Status CANCELADO + cancela lembretes + DELETE Google + notifica/audita"]
+    B -->|"CLI processar_lembretes_schedule"| M["processar_lembretes_pendentes (select_for_update)"]
+    B -->|"GET/PATCH/POST /configuracao/"| N["ConfiguracaoSchedule.get_solo() + testar_conexao Google"]
 ```

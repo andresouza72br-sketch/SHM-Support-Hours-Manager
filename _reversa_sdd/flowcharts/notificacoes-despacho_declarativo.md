@@ -1,30 +1,24 @@
-# Fluxograma — Notificações: Despacho Declarativo e Supressão para o Autor da Ação
+# Fluxograma — `NotificacaoConfigService.resolver_destinatarios_evento` (Despacho Declarativo)
+
+> Gerado pelo **Reversa Archaeologist** em 2026-12-15  
+> Confiança: 🟢 CONFIRMADO (`backend/apps/notificacoes/config_service.py:609-704`)
 
 ```mermaid
 flowchart TD
-    Trigger([Gatilho de Evento do Sistema]) --> BuscaConfig[Consulta ConfiguracaoNotificacao pelo código do evento]
-    BuscaConfig --> ConfigAtiva{Evento existe e está ativo?}
-    
-    ConfigAtiva -- Não --> Aborta[Descarta disparo de notificação]
-    ConfigAtiva -- Sim --> AvaliaInApp{ativo_in_app == True?}
-    
-    AvaliaInApp -- Sim --> ResolveInApp[Resolve usuários elegíveis pelo papel RBAC]
-    ResolveInApp --> InvarianteInApp[Invariante Universal: destinatarios.discard autor]
-    InvarianteInApp --> CriaNotification[Insere registro Notification para usuários restantes no sininho]
-    AvaliaInApp -- Não --> AvaliaEmail
-    CriaNotification --> AvaliaEmail{ativo_email == True?}
-    
-    AvaliaEmail -- Não --> Timeline[Registra TimelineEvent se vinculado a pedido/ciclo]
-    
-    AvaliaEmail -- Sim --> MontaLista[Constrói lista de e-mails baseada nos toggles RBAC: Admin, Técnico, Gerente Cliente, CC, Fixos]
-    MontaLista --> ChecaNaoEnviarAutor{nao_enviar_autor == True?}
-    
-    ChecaNaoEnviarAutor -- Sim --> ExpurgarAutor[Remove e-mail do autor da lista de destinatários e de emails_cc]
-    ChecaNaoEnviarAutor -- Não --> MantemLista[Mantém destinatários inalterados]
-    
-    ExpurgarAutor --> RenderTemplate[Renderiza template HTML responsivo]
-    MantemLista --> RenderTemplate
-    RenderTemplate --> EnviaSMTP[Dispara e-mails via backend SMTP]
-    EnviaSMTP --> Timeline
-    Timeline --> Fim([Fim do Processamento])
+    A["resolver_destinatarios_evento(codigo, pedido, ciclo, contrato, cliente, autor)"] --> B["obter_configuracao(codigo) (ou cria via CONFIGURACOES_PADRAO)"]
+    B --> C{"cfg encontrada?"}
+    C -->|"Não"| D["Retorna (True, True, set(), [])"]
+    C -->|"Sim"| E{"ativo_email == False e ativo_in_app == False?"}
+    E -->|"Sim"| F["Retorna (False, False, set(), [])"]
+    E -->|"Não"| G["Resolve contrato_obj e cliente_obj pelo contexto"]
+    G --> H["Coleta usuários ativos por flags: EMPRESA_ADMIN, EMPRESA_TECNICO, CLIENTE_GERENTE, CLIENTE_ANALISTA + ciclo.operador"]
+    H --> I{"nao_enviar_autor e autor autenticado?"}
+    I -->|"Sim"| J["destinatarios_usuarios.discard(autor)"]
+    I -->|"Não"| K["Coleta CCs: gestor_email, contrato.emails_notificacao, cliente.emails_notificacao_padrao e emails_adicionais"]
+    J --> K
+    K --> L["Deduplica CCs e remove e-mails já presentes em destinatarios_usuarios"]
+    L --> M{"nao_enviar_autor e autor.email existe?"}
+    M -->|"Sim"| N["Remove autor.email dos CCs filtrados"]
+    M -->|"Não"| O["Retorna (enviar_email, enviar_in_app, destinatarios_usuarios, emails_cc_filtrados)"]
+    N --> O
 ```

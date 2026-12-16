@@ -1,32 +1,19 @@
-# Fluxograma — Saldo: `migrar_saldo_contratos_vencidos`
+# Fluxograma — `SaldoService.migrar_saldo_contratos_vencidos`
+
+> Gerado pelo **Reversa Archaeologist** em 2026-12-15  
+> Confiança: 🟢 CONFIRMADO (`backend/apps/saldo/services.py:11-86,236-292`)
 
 ```mermaid
 flowchart TD
-    Start([Início: Solicitação de Migração de Saldo]) --> ValidaIds{Origem == Destino?}
-    ValidaIds -- Sim --> ErroIgual[Erro: Contratos não podem ser iguais]
-    ValidaIds -- Não --> LockOrdenado[Adquirir Lock Pessimista select_for_update ordenado por ID]
-    
-    LockOrdenado --> ValidaCliente{Mesmo Cliente?}
-    ValidaCliente -- Não --> ErroCliente[Erro: Permitido apenas entre contratos do mesmo cliente]
-    ValidaCliente -- Sim --> ValidaSaldo{Saldo Origem > 0?}
-    
-    ValidaSaldo -- Não --> ErroSaldo[Erro: Contrato de origem sem saldo positivo]
-    ValidaSaldo -- Sim --> DefineQtd{Qtd especificada > 0?}
-    
-    DefineQtd -- Sim --> ConfereQtd{Qtd <= Saldo Origem?}
-    DefineQtd -- Não --> UsaTotal[Qtd = Saldo Total da Origem]
-    
-    ConfereQtd -- Não --> ErroQtd[Erro: Qtd solicitada superior ao disponível]
-    ConfereQtd -- Sim --> ExecutaTransf[Executar Transferência Contábil Atômica]
-    UsaTotal --> ExecutaTransf
-    
-    ExecutaTransf --> PersisteTransf[Cria registro TransferenciaSaldo]
-    PersisteTransf --> DebitaOrigem[Origem: saldo -= Qtd]
-    DebitaOrigem --> CreditaDestino[Destino: saldo += Qtd]
-    CreditaDestino --> LedgerOrigem[HistoricoSaldo: TRANSFERENCIA_ENVIO (-Qtd)]
-    LedgerOrigem --> LedgerDestino[HistoricoSaldo: TRANSFERENCIA_RECEBIMENTO (+Qtd)]
-    
-    LedgerDestino --> AuditContrato[ContratoAuditLog: Registra auditoria em ambos contratos]
-    AuditContrato --> DisparaEmails[Notifica gestores e interessados por e-mail]
-    DisparaEmails --> RetornoOk([Retorna dados da transferência e saldos atualizados])
+    A["POST /api/v1/saldo/migrar/ (IsEmpresaAdmin)"] --> B["_obter_par_contratos_com_lock_ordenado(origem, destino)"]
+    B --> C{"Mesmo cliente_id e origem != destino?"}
+    C -->|"Não"| X1["ValidationError"]
+    C -->|"Sim"| D{"c_origem.saldo > 0?"}
+    D -->|"Não"| X2["ValidationError: sem saldo positivo"]
+    D -->|"Sim"| E["qtd_migrar = quantidade (>0) ou c_origem.saldo integral"]
+    E --> F{"qtd_migrar <= c_origem.saldo?"}
+    F -->|"Não"| X3["ValidationError: excede saldo disponível"]
+    F -->|"Sim"| G["_executar_transferencia_contabil_atomica (TransferenciaSaldo + 2 HistoricoSaldo com IP/UA)"]
+    G --> H["ContratoService.notificar_e_auditar_migracao_saldo(...)"]
+    H --> I["Retorna transferencia, saldo_origem, saldo_destino e quantidade"]
 ```
