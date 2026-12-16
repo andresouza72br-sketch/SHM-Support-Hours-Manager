@@ -5,6 +5,7 @@
 ## Vigência
 
 Vigente desde 2026-12-16.
+Superado pela re-extração de 2026-12-16.
 
 ## Resumo da entrega
 
