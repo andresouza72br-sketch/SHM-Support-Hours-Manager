@@ -1,5 +1,5 @@
 import React, { createContext, useContext, useState, useEffect } from 'react'
-import { clientService } from '../api/client'
+import { AUTH_EXPIRED_EVENT, clientService } from '../api/client'
 import type { User } from '../types'
 
 interface AuthContextType {
@@ -34,6 +34,19 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     } else {
       setLoading(false)
     }
+  }, [])
+
+  useEffect(() => {
+    const handleAuthExpired = () => {
+      localStorage.removeItem('shm_access_token')
+      localStorage.removeItem('shm_refresh_token')
+      setUser(null)
+      if (window.location.pathname !== '/login') {
+        window.location.href = '/login'
+      }
+    }
+    window.addEventListener(AUTH_EXPIRED_EVENT, handleAuthExpired)
+    return () => window.removeEventListener(AUTH_EXPIRED_EVENT, handleAuthExpired)
   }, [])
 
   const login = async (credentials: { username: string; password: string }) => {

@@ -143,7 +143,8 @@ class NotificacaoService:
             autor=autor,
         )
 
-        destinatarios_set = dests_cfg if dests_cfg else NotificacaoService._obter_destinatarios_envolvidos(pedido, ciclo=ciclo, autor=autor)
+        cfg_comentario = NotificacaoConfigService.obter_configuracao("COMENTARIO_CRIADO")
+        destinatarios_set = dests_cfg if cfg_comentario else NotificacaoService._obter_destinatarios_envolvidos(pedido, ciclo=ciclo, autor=autor)
 
         # Formatação de título e mensagem
         tipo_ciclo_nome = ciclo.get_tipo_display() if hasattr(ciclo, "get_tipo_display") else ciclo.tipo
@@ -169,7 +170,7 @@ class NotificacaoService:
             if notificacoes:
                 Notification.objects.bulk_create(notificacoes)
 
-        if enviar_email and destinatarios_set:
+        if enviar_email and (destinatarios_set or emails_cc):
             NotificacaoService._enviar_email(
                 destinatarios=destinatarios_set,
                 assunto=titulo,
@@ -391,9 +392,8 @@ class NotificacaoService:
             autor=autor,
         )
 
-        destinatarios_set = dests_cfg if dests_cfg else NotificacaoService._obter_destinatarios_envolvidos(pedido, ciclo=ciclo, autor=autor)
-
         cfg_obj = NotificacaoConfigService.obter_configuracao(codigo_config)
+        destinatarios_set = dests_cfg if cfg_obj else NotificacaoService._obter_destinatarios_envolvidos(pedido, ciclo=ciclo, autor=autor)
         nao_enviar_autor = getattr(cfg_obj, "nao_enviar_autor", True) if cfg_obj else True
 
         if enviar_in_app and destinatarios_set and payload.get("titulo"):
@@ -418,8 +418,21 @@ class NotificacaoService:
         # 3. Disparo de E-mail Real (SMTP / Console) com Regras Estritas de Governança
         if enviar_email and payload.get("titulo"):
             email_grupo = payload.get("email_grupo")
-            destinatarios_email = set()
-            if email_grupo:
+            if cfg_obj:
+                # Governado por NotificacaoConfigService (P16.1 / P16.2) respeitando escopo B2B do email_grupo
+                if email_grupo == "aprovador_cliente":
+                    destinatarios_email = {
+                        u for u in dests_cfg if getattr(u, "role", None) == UserRole.CLIENTE_GERENTE
+                    }
+                elif email_grupo == "equipe_empresa":
+                    destinatarios_email = {
+                        u for u in dests_cfg
+                        if getattr(u, "role", None) in (UserRole.EMPRESA_ADMIN, UserRole.EMPRESA_TECNICO)
+                        or (ciclo and ciclo.operador_id and u.id == ciclo.operador_id)
+                    }
+                else:
+                    destinatarios_email = set(dests_cfg)
+            elif email_grupo:
                 destinatarios_email = NotificacaoService._obter_destinatarios_email_por_grupo(
                     grupo=email_grupo,
                     pedido=pedido,
@@ -432,13 +445,13 @@ class NotificacaoService:
 
             cc_emails = list(emails_cc_cfg)
             if tipo_evento in ["orcamento_apresentado", "aceite_solicitado"]:
-                # Se o cliente não possuir nenhum CLIENTE_GERENTE ativo cadastrado,
-                # utiliza Cliente.email_contato como fallback para garantir o recebimento
-                if not destinatarios_email and pedido.cliente and pedido.cliente.email_contato:
+                # Se a regra permite notificar CLIENTE_GERENTE, mas o cliente não possui nenhum gerente ativo,
+                # usa Cliente.email_contato como fallback para garantir entrega do Magic Link
+                pode_notificar_gerente = (not cfg_obj) or getattr(cfg_obj, "notificar_cliente_gerente", True)
+                if not destinatarios_email and pode_notificar_gerente and pedido.cliente and pedido.cliente.email_contato:
                     destinatarios_email = [pedido.cliente.email_contato]
 
-                # Adiciona os e-mails cadastrados em Cliente.emails_notificacao_padrao em cópia (CC)
-                if pedido.cliente:
+                if pedido.cliente and (not cfg_obj or getattr(cfg_obj, "notificar_emails_cc", True)):
                     cc_extras = NotificacaoService._extrair_emails_lista(pedido.cliente.emails_notificacao_padrao)
                     cc_emails = list(dict.fromkeys(cc_emails + cc_extras))
 
@@ -654,9 +667,19 @@ class NotificacaoService:
             )
 
     @staticmethod
-    def _enviar_email(destinatarios, assunto: str, mensagem_texto: str, url_destino: str = None, cta_texto: str = None, cc: list = None):
+    def _enviar_email(
+        destinatarios,
+        assunto: str,
+        mensagem_texto: str,
+        url_destino: str = None,
+        cta_texto: str = None,
+        cc: list = None,
+        fail_silently: bool = True,
+        rodape_texto: str = None,
+    ):
         """
-        Dispara e-mail formatado em Plain-Text e HTML com link seguro (Magic Link), suportando destinatários (User ou string) e cópia (CC).
+        Dispara e-mail formatado em Plain-Text e HTML com link seguro (Magic Link),
+        suportando destinatários (User ou string), cópia (CC) inclusive CC-only e fail_silently configurável.
         """
         emails_destino = []
         for dest in (destinatarios or []):
@@ -667,8 +690,6 @@ class NotificacaoService:
                 emails_destino.append(dest.email.strip())
 
         emails_destino = list(dict.fromkeys(emails_destino))
-        if not emails_destino:
-            return
 
         emails_cc = []
         if cc:
@@ -679,6 +700,9 @@ class NotificacaoService:
                     emails_cc.append(item.email.strip())
             emails_cc = [e for e in dict.fromkeys(emails_cc) if e not in emails_destino]
 
+        if not emails_destino and not emails_cc:
+            return
+
         frontend_url = getattr(settings, "FRONTEND_URL", "http://localhost:5173").rstrip("/")
         link_final = url_destino if (url_destino and url_destino.startswith("http")) else f"{frontend_url}{url_destino if url_destino else ''}"
 
@@ -687,6 +711,7 @@ class NotificacaoService:
             mensagem_texto=mensagem_texto,
             link_final=link_final,
             cta_texto=cta_texto if url_destino else None,
+            rodape_texto=rodape_texto,
         )
 
         try:
@@ -698,8 +723,10 @@ class NotificacaoService:
                 cc=emails_cc if emails_cc else None,
             )
             msg.attach_alternative(html_content, "text/html")
-            msg.send(fail_silently=True)
+            msg.send(fail_silently=fail_silently)
             logger.info("[EMAIL ENVIADO] %s para %s (CC: %s)", assunto, emails_destino, emails_cc)
         except Exception as e:
             logger.error("[EMAIL ERRO] Falha ao enviar para %s (CC: %s): %s", emails_destino, emails_cc, e, exc_info=True)
+            if not fail_silently:
+                raise
 

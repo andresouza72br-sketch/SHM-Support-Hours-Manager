@@ -363,5 +363,87 @@ class TestConfiguracoesNotificacoes:
         cfg.refresh_from_db()
         assert cfg.nao_enviar_autor is False
 
+    def test_p16_suprimir_envio_quando_todos_papeis_desativados(self):
+        """P16.2: desativar todos os papéis em ConfiguracaoNotificacao suprime envio sem fallback."""
+        from django.core import mail
+        from apps.pedidos.models import Pedido
+        from apps.ciclos.models import Ciclo
+        from apps.comunicacao.models import Comentario
+        from apps.notificacoes.services import NotificacaoService
+
+        cfg = ConfiguracaoNotificacao.objects.get(codigo="COMENTARIO_CRIADO")
+        cfg.ativo_email = True
+        cfg.ativo_in_app = True
+        cfg.notificar_empresa_admin = False
+        cfg.notificar_empresa_tecnico = False
+        cfg.notificar_cliente_gerente = False
+        cfg.notificar_cliente_comum = False
+        cfg.notificar_gestor_contrato = False
+        cfg.notificar_emails_cc = False
+        cfg.save()
+
+        pedido = Pedido.objects.create(
+            protocolo="PED-P16-01",
+            cliente=self.cliente,
+            contrato=self.contrato,
+            assunto="Teste supressão",
+            descricao="Sem destinatários",
+            criado_por=self.admin,
+        )
+        ciclo = Ciclo.objects.create(pedido=pedido, operador=self.tecnico)
+        comentario = Comentario.objects.create(ciclo=ciclo, autor=self.admin, texto="Comentário suprimido")
+
+        mail.outbox.clear()
+        Notification.objects.all().delete()
+        NotificacaoService.notificar_novo_comentario(comentario)
+
+        assert Notification.objects.count() == 0
+        assert len(mail.outbox) == 0
+
+    def test_p16_escape_html_rodape_dinamico_cc_only_e_testar_disparo_erro(self):
+        """P16.3: escape HTML contra XSS, rodapé dinâmico, envio CC-only e fail_silently=False em testar-disparo."""
+        from unittest.mock import patch
+        from django.core import mail
+        from apps.notificacoes.email_templates import renderizar_email_transacional
+        from apps.notificacoes.services import NotificacaoService
+
+        # 1. Escape HTML e rodapé dinâmico sem Magic Link
+        html_out = renderizar_email_transacional(
+            assunto="Alerta <script>alert(1)</script>",
+            mensagem_texto="Corpo <b>malicioso</b> & teste",
+            link_final="https://shm.local/pedidos/1",
+            cta_texto="Abrir",
+        )
+        assert "<script>" not in html_out
+        assert "&lt;script&gt;alert(1)&lt;/script&gt;" in html_out
+        assert "7 dias" not in html_out
+
+        # Rodapé de 7 dias aparece quando link é Magic Link
+        html_magic = renderizar_email_transacional(
+            assunto="Aprovação",
+            mensagem_texto="Aprove",
+            link_final="https://shm.local/magic-link/abc",
+            cta_texto="Aprovar",
+        )
+        assert "7 dias" in html_magic
+
+        # 2. Envio CC-only (to vazio, cc preenchido)
+        mail.outbox.clear()
+        NotificacaoService._enviar_email(
+            destinatarios=[],
+            assunto="Aviso CC-only",
+            mensagem_texto="Mensagem apenas em cópia",
+            cc=["copia@cliente.com"],
+        )
+        assert len(mail.outbox) == 1
+        assert mail.outbox[0].cc == ["copia@cliente.com"]
+
+        # 3. testar-disparo retorna HTTP 500 quando SMTP falha (fail_silently=False)
+        self.client.force_authenticate(user=self.admin)
+        cfg = ConfiguracaoNotificacao.objects.get(codigo="COMENTARIO_CRIADO")
+        with patch("django.core.mail.EmailMultiAlternatives.send", side_effect=ConnectionError("SMTP offline")):
+            res_err = self.client.post(f"/api/v1/notificacoes/configuracoes-notificacoes/{cfg.id}/testar-disparo/")
+            assert res_err.status_code == 500
+
 
 

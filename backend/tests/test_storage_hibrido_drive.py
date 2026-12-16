@@ -245,3 +245,87 @@ def test_endpoint_trocar_email_drive(client, cliente, usuario_admin):
     cliente.refresh_from_db()
     assert cliente.email_google_drive == "diretoria.novo@gmail.com"
 
+
+@pytest.mark.django_db
+def test_recuperacao_registros_presos_em_sincronizando(cliente):
+    """GAP-M05: sincronizar_storage_drive recupera registros antigos presos em SINCRONIZANDO."""
+    from datetime import timedelta
+    from django.core.management import call_command
+    from django.utils import timezone
+
+    reg_antigo = RegistroSincronizacaoDrive.objects.create(
+        origem_modelo="pedidos.AnexoPedido",
+        origem_id="99901",
+        cliente=cliente,
+        caminho_local="anexos/inexistente_antigo.pdf",
+        nome_arquivo="inexistente_antigo.pdf",
+        tamanho_bytes=123,
+        status=StatusSincronizacaoDrive.SINCRONIZANDO,
+    )
+    RegistroSincronizacaoDrive.objects.filter(id=reg_antigo.id).update(
+        atualizado_em=timezone.now() - timedelta(minutes=60)
+    )
+
+    reg_recente = RegistroSincronizacaoDrive.objects.create(
+        origem_modelo="pedidos.AnexoPedido",
+        origem_id="99902",
+        cliente=cliente,
+        caminho_local="anexos/inexistente_recente.pdf",
+        nome_arquivo="inexistente_recente.pdf",
+        tamanho_bytes=123,
+        status=StatusSincronizacaoDrive.SINCRONIZANDO,
+    )
+
+    call_command("sincronizar_storage_drive", apenas_erros=True, stale_minutes=30)
+
+    reg_antigo.refresh_from_db()
+    reg_recente.refresh_from_db()
+    # O registro antigo saiu de SINCRONIZANDO (reprocessado -> ERRO por arquivo inexistente em disco)
+    assert reg_antigo.status != StatusSincronizacaoDrive.SINCRONIZANDO
+    # O registro recente permanece em SINCRONIZANDO
+    assert reg_recente.status == StatusSincronizacaoDrive.SINCRONIZANDO
+
+
+@pytest.mark.django_db
+def test_sincronizar_storage_isolamento_multi_tenant(cliente, pedido):
+    """GAP-M02: POST /pedidos/{id}/sincronizar_storage/ respeita isolamento multi-tenant e executa síncrono."""
+    from rest_framework.test import APIClient
+    from apps.accounts.models import User
+    from apps.clientes.models import Cliente
+
+    outro_cliente = Cliente.objects.create(
+        tipo="PJ",
+        razao_social="Outro Tenant LTDA",
+        nome_fantasia="Outro Tenant",
+        cnpj="98765432000199",
+        email_contato="outro@tenant.com",
+    )
+    user_a = User.objects.create_user(
+        username="cli_sync_a",
+        email="cli_sync_a@cliente.com",
+        password="123",
+        role=UserRole.CLIENTE_GERENTE,
+        cliente=cliente,
+    )
+    user_b = User.objects.create_user(
+        username="cli_sync_b",
+        email="cli_sync_b@outro.com",
+        password="123",
+        role=UserRole.CLIENTE_GERENTE,
+        cliente=outro_cliente,
+    )
+
+    api = APIClient()
+
+    # Tenant B não consegue acessar pedido do Tenant A
+    api.force_authenticate(user=user_b)
+    resp_b = api.post(f"/api/v1/pedidos/{pedido.id}/sincronizar_storage/")
+    assert resp_b.status_code == 404
+
+    # Tenant A sincroniza o próprio pedido de forma síncrona
+    api.force_authenticate(user=user_a)
+    resp_a = api.post(f"/api/v1/pedidos/{pedido.id}/sincronizar_storage/")
+    assert resp_a.status_code == 200
+    assert "status_geral" in resp_a.json()
+
+

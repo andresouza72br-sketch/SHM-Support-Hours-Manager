@@ -173,6 +173,9 @@ class ConfiguracaoBranding(TimeStampedModel):
 
     def clean(self):
         super().clean()
+        if self.cor_primaria_hex is not None:
+            from apps.core.validators import validar_cor_hex
+            validar_cor_hex(self.cor_primaria_hex)
         if self.cnpj:
             from apps.core.validators import validar_cnpj
             validar_cnpj(self.cnpj)

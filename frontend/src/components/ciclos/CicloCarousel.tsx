@@ -30,35 +30,14 @@ import { useAuth } from '../../contexts/AuthContext'
 import { useToast } from '../../contexts/ToastContext'
 import { type Ciclo, type Pedido, type Comentario, getUserRoleBadgeInfo } from '../../types'
 import { ScrollToTopButton } from '../ui/ScrollToTopButton'
+import { validarArquivoAnexo } from '../../utils/fileValidation'
 
 // ─── Helpers ───────────────────────────────────────────────────────────────
 
 const MAX_ARQUIVOS_COMENTARIO = 3
-const MAX_ARQUIVO_BYTES = 25 * 1024 * 1024 // 25 MB
-
-const EXTENSOES_PERMITIDAS = new Set([
-  'pdf', 'docx', 'doc', 'xlsx', 'xls', 'csv', 'txt', 'odt', 'ods', 'rtf',
-  'png', 'jpg', 'jpeg', 'webp', 'gif', 'svg',
-  'mp3', 'wav', 'ogg', 'm4a',
-  'zip', 'rar', '7z', 'tar', 'gz',
-])
-
-const EXTENSOES_PROIBIDAS = new Set([
-  'exe', 'bat', 'cmd', 'sh', 'bin', 'com', 'scr', 'vbs', 'js', 'msi', 'jar', 'apk',
-])
 
 function validarArquivo(file: File): string | null {
-  const ext = file.name.split('.').pop()?.toLowerCase() || ''
-  if (EXTENSOES_PROIBIDAS.has(ext)) {
-    return `O arquivo "${file.name}" possui formato executável proibido.`
-  }
-  if (!EXTENSOES_PERMITIDAS.has(ext)) {
-    return `O arquivo "${file.name}" possui extensão (.${ext}) não permitida.`
-  }
-  if (file.size > MAX_ARQUIVO_BYTES) {
-    return `O arquivo "${file.name}" excede o limite máximo de 25 MB.`
-  }
-  return null
+  return validarArquivoAnexo(file)
 }
 
 function formatarTamanho(bytes: number): string {

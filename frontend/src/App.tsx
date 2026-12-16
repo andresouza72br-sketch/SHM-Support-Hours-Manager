@@ -37,6 +37,14 @@ function ProtectedRoute({ children }: { children: React.ReactNode }) {
   return <>{children}</>
 }
 
+export function EmpresaRoute({ children }: { children: React.ReactNode }) {
+  const { user, loading, isEmpresa } = useAuth()
+  if (loading) return <div className="min-h-screen flex items-center justify-center font-bold text-slate-400">Carregando SHM...</div>
+  if (!user) return <Navigate to="/login" replace />
+  if (!isEmpresa) return <Navigate to="/dashboard" replace />
+  return <>{children}</>
+}
+
 function PublicOnlyRoute({ children }: { children: React.ReactNode }) {
   const { user, loading } = useAuth()
   if (loading) return <div className="min-h-screen flex items-center justify-center font-bold text-slate-400">Carregando SHM...</div>
@@ -62,18 +70,18 @@ export default function App() {
               <Route path="/schedule" element={<ProtectedRoute><SchedulePage /></ProtectedRoute>} />
               <Route path="/perfil" element={<ProtectedRoute><PerfilPage /></ProtectedRoute>} />
               <Route path="/admin/schedule" element={<Navigate to="/schedule" replace />} />
-              <Route path="/admin/dashboard" element={<ProtectedRoute><AdminDashboardPage /></ProtectedRoute>} />
-              <Route path="/admin/contratos" element={<ProtectedRoute><ContratosPage /></ProtectedRoute>} />
-              <Route path="/admin/clientes" element={<ProtectedRoute><ClientesPage /></ProtectedRoute>} />
-              <Route path="/admin/configuracoes/notificacoes" element={<ProtectedRoute><ConfiguracoesNotificacoesPage /></ProtectedRoute>} />
-              <Route path="/admin/configuracoes/calendar" element={<ProtectedRoute><ConfiguracoesSistemaPage /></ProtectedRoute>} />
+              <Route path="/admin/dashboard" element={<EmpresaRoute><AdminDashboardPage /></EmpresaRoute>} />
+              <Route path="/admin/contratos" element={<EmpresaRoute><ContratosPage /></EmpresaRoute>} />
+              <Route path="/admin/clientes" element={<EmpresaRoute><ClientesPage /></EmpresaRoute>} />
+              <Route path="/admin/configuracoes/notificacoes" element={<EmpresaRoute><ConfiguracoesNotificacoesPage /></EmpresaRoute>} />
+              <Route path="/admin/configuracoes/calendar" element={<EmpresaRoute><ConfiguracoesSistemaPage /></EmpresaRoute>} />
               <Route path="/admin/configuracoes/sistema" element={<Navigate to="/admin/configuracoes/calendar" replace />} />
-              <Route path="/admin/configuracoes/branding" element={<ProtectedRoute><ConfiguracoesBrandingPage /></ProtectedRoute>} />
+              <Route path="/admin/configuracoes/branding" element={<EmpresaRoute><ConfiguracoesBrandingPage /></EmpresaRoute>} />
               <Route path="/admin/branding" element={<Navigate to="/admin/configuracoes/branding" replace />} />
-              <Route path="/admin/auditoria/hash-chaining" element={<ProtectedRoute><LogHashChainingPage /></ProtectedRoute>} />
+              <Route path="/admin/auditoria/hash-chaining" element={<EmpresaRoute><LogHashChainingPage /></EmpresaRoute>} />
               <Route path="/admin/log-hash-chaining" element={<Navigate to="/admin/auditoria/hash-chaining" replace />} />
-              <Route path="/admin/pedidos/:id/analise" element={<ProtectedRoute><AnalisePedidoPage /></ProtectedRoute>} />
-              <Route path="/admin/ciclos/:id/execucao" element={<ProtectedRoute><ExecucaoCicloPage /></ProtectedRoute>} />
+              <Route path="/admin/pedidos/:id/analise" element={<EmpresaRoute><AnalisePedidoPage /></EmpresaRoute>} />
+              <Route path="/admin/ciclos/:id/execucao" element={<EmpresaRoute><ExecucaoCicloPage /></EmpresaRoute>} />
               <Route path="/aceite-contrato/:token" element={<AceiteContratoPage />} />
               <Route path="/publico/contrato/:token" element={<AceiteContratoPage />} />
               <Route path="/aceite-cliente/:token" element={<AceiteClientePage />} />
@@ -89,7 +97,7 @@ export default function App() {
               {/* Rotas de Documentação do Cloud Storage & Google Drive */}
               <Route path="/documentacao/storage" element={<ProtectedRoute><DocumentacaoStoragePage defaultAba="geral" /></ProtectedRoute>} />
               <Route path="/documentacao/drive" element={<Navigate to="/documentacao/storage" replace />} />
-              <Route path="/admin/documentacao/storage" element={<ProtectedRoute><DocumentacaoStoragePage defaultAba="admin" /></ProtectedRoute>} />
+              <Route path="/admin/documentacao/storage" element={<EmpresaRoute><DocumentacaoStoragePage defaultAba="admin" /></EmpresaRoute>} />
               <Route path="/admin/storage" element={<Navigate to="/admin/documentacao/storage" replace />} />
 
               <Route path="/magic-link/:token" element={<MagicLinkPage />} />

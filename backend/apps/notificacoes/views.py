@@ -1,10 +1,16 @@
-from rest_framework import viewsets, permissions, status
+from rest_framework import mixins, viewsets, permissions, status
 from rest_framework.decorators import action
 from rest_framework.response import Response
+from apps.core.permissions import IsEmpresaAdmin
 from apps.notificacoes.models import Notification, TimelineEvent
 from apps.notificacoes.serializers import NotificationSerializer, TimelineEventSerializer
 
-class NotificationViewSet(viewsets.ModelViewSet):
+class NotificationViewSet(
+    mixins.ListModelMixin,
+    mixins.RetrieveModelMixin,
+    mixins.DestroyModelMixin,
+    viewsets.GenericViewSet,
+):
     serializer_class = NotificationSerializer
 
     def get_queryset(self):
@@ -27,21 +33,33 @@ class TimelineViewSet(viewsets.ReadOnlyModelViewSet):
     queryset = TimelineEvent.objects.select_related("autor", "pedido", "ciclo").all()
 
     def get_queryset(self):
+        user = self.request.user
         qs = super().get_queryset()
+        if not (user.is_empresa or user.is_staff or user.is_superuser):
+            if user.cliente_id:
+                qs = qs.filter(pedido__cliente_id=user.cliente_id)
+            else:
+                return qs.none()
         pedido_id = self.request.query_params.get("pedido")
         if pedido_id:
             qs = qs.filter(pedido_id=pedido_id)
         return qs
 
 
-class ConfiguracaoNotificacaoViewSet(viewsets.ModelViewSet):
+class ConfiguracaoNotificacaoViewSet(
+    mixins.ListModelMixin,
+    mixins.RetrieveModelMixin,
+    mixins.UpdateModelMixin,
+    viewsets.GenericViewSet,
+):
     """
-    CRUD administrativo de regras e políticas de disparo de e-mails e notificações in-app.
+    Gestão administrativa de regras e políticas de disparo de e-mails e notificações in-app.
     Acesso restrito à equipe gestora da Empresa (Administradores).
     """
     from apps.notificacoes.serializers import ConfiguracaoNotificacaoSerializer
     serializer_class = ConfiguracaoNotificacaoSerializer
-    permission_classes = [permissions.IsAuthenticated]
+    permission_classes = [permissions.IsAuthenticated, IsEmpresaAdmin]
+    pagination_class = None
 
     def get_queryset(self):
         from apps.notificacoes.models import ConfiguracaoNotificacao
@@ -49,15 +67,6 @@ class ConfiguracaoNotificacaoViewSet(viewsets.ModelViewSet):
         if not ConfiguracaoNotificacao.objects.exists():
             NotificacaoConfigService.garantir_configuracoes_padrao()
         return ConfiguracaoNotificacao.objects.all().order_by("categoria", "codigo")
-
-    def check_permissions(self, request):
-        super().check_permissions(request)
-        if not getattr(request.user, "is_empresa", False) and not request.user.is_staff:
-            self.permission_denied(
-                request,
-                message="Acesso restrito aos administradores da plataforma SHM.",
-                code=status.HTTP_403_FORBIDDEN,
-            )
 
     def update(self, request, *args, **kwargs):
         instance = self.get_object()
@@ -124,6 +133,7 @@ class ConfiguracaoNotificacaoViewSet(viewsets.ModelViewSet):
                 mensagem_texto=corpo_teste,
                 url_destino="/admin/configuracoes/notificacoes",
                 cta_texto="Acessar Configurações no SHM",
+                fail_silently=False,
             )
 
             # Se a notificação in-app também estiver ativa para o evento, gera alerta no sininho do admin

@@ -50,6 +50,16 @@ api.interceptors.request.use((config) => {
   return config
 })
 
+export const AUTH_EXPIRED_EVENT = 'shm:auth-expired'
+
+function notifyAuthExpired() {
+  localStorage.removeItem('shm_access_token')
+  localStorage.removeItem('shm_refresh_token')
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(AUTH_EXPIRED_EVENT))
+  }
+}
+
 let refreshTokenPromise: Promise<string> | null = null
 
 api.interceptors.response.use(
@@ -65,8 +75,7 @@ api.interceptors.response.use(
       originalRequest._retry = true
       const refreshToken = localStorage.getItem('shm_refresh_token')
       if (!refreshToken) {
-        localStorage.removeItem('shm_access_token')
-        localStorage.removeItem('shm_refresh_token')
+        notifyAuthExpired()
         return Promise.reject(error)
       }
 
@@ -82,8 +91,7 @@ api.interceptors.response.use(
             return newAccess
           })
           .catch((err) => {
-            localStorage.removeItem('shm_access_token')
-            localStorage.removeItem('shm_refresh_token')
+            notifyAuthExpired()
             throw err
           })
           .finally(() => {
@@ -355,11 +363,14 @@ export const clientService = {
     rejeitar: (id: number, justificativa: string) =>
       api.post<Ciclo>(`/ciclos/${id}/rejeitar/`, { justificativa }).then((r) => r.data),
     iniciarExecucao: (id: number) => api.post<Ciclo>(`/ciclos/${id}/iniciar_execucao/`).then((r) => r.data),
-    solicitarAceite: (id: number) => api.post<Ciclo>(`/ciclos/${id}/solicitar_aceite/`).then((r) => r.data),
+    solicitarAceite: (id: number, justificativa_excedente?: string) =>
+      api.post<Ciclo>(`/ciclos/${id}/solicitar_aceite/`, { justificativa_excedente }).then((r) => r.data),
     aceitar: (id: number, justificativa_excedente?: string) =>
       api.post<Ciclo>(`/ciclos/${id}/aceitar/`, { justificativa_excedente }).then((r) => r.data),
     recusar: (id: number, justificativa: string) =>
       api.post<Ciclo>(`/ciclos/${id}/recusar/`, { justificativa }).then((r) => r.data),
+    cancelar: (id: number, justificativa: string) =>
+      api.post<Ciclo>(`/ciclos/${id}/cancelar/`, { justificativa }).then((r) => r.data),
     avaliar: (id: number, data: { nota: number; comentario?: string }) =>
       api.post<any>(`/ciclos/${id}/avaliar/`, data).then((r) => r.data),
     reenviarMagicLink: (id: number) =>
@@ -452,6 +463,12 @@ export const clientService = {
       api.patch<Agendamento>(`/schedule/agendamentos/${id}/`, data).then((r) => r.data),
     cancelar: (id: number | string, motivo: string) =>
       api.post<Agendamento>(`/schedule/agendamentos/${id}/cancelar/`, { motivo }).then((r) => r.data),
+    iniciar: (id: number | string) =>
+      api.post<Agendamento>(`/schedule/agendamentos/${id}/iniciar/`).then((r) => r.data),
+    concluir: (id: number | string) =>
+      api.post<Agendamento>(`/schedule/agendamentos/${id}/concluir/`).then((r) => r.data),
+    rsvp: (id: number | string, status_presenca: 'confirmado' | 'recusado') =>
+      api.post<Agendamento>(`/schedule/agendamentos/${id}/rsvp/`, { status_presenca }).then((r) => r.data),
     proxima: () =>
       api.get<Agendamento | null>('/schedule/agendamentos/proxima/').then((r) => r.data),
     obterConfiguracao: () =>

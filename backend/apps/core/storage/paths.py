@@ -55,31 +55,4 @@ def caminho_anexo_comentario(instance, filename: str) -> str:
     return f"clientes/{cliente_id}/ciclos/{ciclo_id}/{ano}/{nome_limpo}"
 
 
-def calcular_hash_sha256(arquivo: Union[BinaryIO, bytes]) -> str:
-    """
-    Calcula o hash criptográfico SHA-256 de um arquivo ou buffer de bytes,
-    preservando a posição do cursor caso seja um objeto file-like.
-    """
-    sha256 = hashlib.sha256()
-    if isinstance(arquivo, bytes):
-        sha256.update(arquivo)
-        return sha256.hexdigest()
-
-    pos_original = 0
-    if hasattr(arquivo, "tell") and hasattr(arquivo, "seek"):
-        try:
-            pos_original = arquivo.tell()
-            arquivo.seek(0)
-        except Exception:
-            pass
-
-    for chunk in iter(lambda: arquivo.read(65536), b""):
-        sha256.update(chunk)
-
-    if hasattr(arquivo, "seek"):
-        try:
-            arquivo.seek(pos_original)
-        except Exception:
-            pass
-
-    return sha256.hexdigest()
+from apps.core.utils import calcular_hash_sha256  # noqa: F401 (re-export canônico)

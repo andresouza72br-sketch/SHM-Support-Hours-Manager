@@ -1,4 +1,5 @@
 import os
+import re
 from django.core.exceptions import ValidationError
 
 # Limite máximo de 25 MB por arquivo
@@ -9,8 +10,8 @@ TAMANHO_MAXIMO_ANEXO_MB = 25
 EXTENSOES_PERMITIDAS = {
     # Documentos e planilhas
     "pdf", "docx", "doc", "xlsx", "xls", "csv", "txt", "odt", "ods", "rtf",
-    # Imagens
-    "png", "jpg", "jpeg", "webp", "gif", "svg",
+    # Imagens (SVG removido da whitelist de anexos gerais contra XSS — P18.3)
+    "png", "jpg", "jpeg", "webp", "gif",
     # Áudio
     "mp3", "wav", "ogg", "m4a",
     # Compactados
@@ -31,10 +32,84 @@ def extrair_extensao(nome_arquivo: str) -> str:
     return ext.lower().lstrip(".")
 
 
+def _ler_cabecalho_arquivo(arquivo, max_bytes: int = 512) -> bytes:
+    """Lê os primeiros bytes de um arquivo preservando o ponteiro original."""
+    if not hasattr(arquivo, "read"):
+        return b""
+    pos = None
+    try:
+        if hasattr(arquivo, "tell") and hasattr(arquivo, "seek"):
+            pos = arquivo.tell()
+            arquivo.seek(0)
+        return arquivo.read(max_bytes) or b""
+    finally:
+        if pos is not None and hasattr(arquivo, "seek"):
+            try:
+                arquivo.seek(pos)
+            except Exception:
+                pass
+
+
+def _validar_magic_bytes(extensao: str, header: bytes, nome: str) -> None:
+    """
+    Valida assinaturas binárias reais (magic bytes) e bloqueia executáveis disfarçados
+    mesmo quando renomeados para extensões permitidas (EC-CORE-03 / P18.3).
+    """
+    if not header:
+        return
+
+    # Bloqueia assinaturas de executáveis/scripts disfarçados em qualquer extensão
+    if header.startswith((b"MZ", b"\x7fELF", b"#!")):
+        raise ValidationError(
+            f"O conteúdo binário do arquivo '{nome}' corresponde a um executável/script e foi bloqueado por segurança."
+        )
+
+    assinaturas = {
+        "pdf": lambda h: h.startswith(b"%PDF"),
+        "png": lambda h: h.startswith(b"\x89PNG"),
+        "jpg": lambda h: h.startswith(b"\xff\xd8\xff"),
+        "jpeg": lambda h: h.startswith(b"\xff\xd8\xff"),
+        "gif": lambda h: h.startswith((b"GIF87a", b"GIF89a")),
+        "webp": lambda h: len(h) >= 12 and h[:4] == b"RIFF" and h[8:12] == b"WEBP",
+        "mp3": lambda h: h.startswith(b"ID3") or (len(h) >= 2 and h[0] == 0xFF and (h[1] & 0xE0) == 0xE0),
+        "zip": lambda h: h.startswith((b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08")),
+        "docx": lambda h: h.startswith((b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08")),
+        "xlsx": lambda h: h.startswith((b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08")),
+        "odt": lambda h: h.startswith((b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08")),
+        "ods": lambda h: h.startswith((b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08")),
+        "gz": lambda h: h.startswith(b"\x1f\x8b"),
+        "rar": lambda h: h.startswith(b"Rar!\x1a\x07"),
+        "7z": lambda h: h.startswith(b"7z\xbc\xaf\x27\x1c"),
+    }
+    validador = assinaturas.get(extensao)
+    if validador and not validador(header):
+        raise ValidationError(
+            f"O conteúdo real (magic bytes) do arquivo '{nome}' não corresponde ao formato '.{extensao}'."
+        )
+
+
+_SVG_XSS_RE = re.compile(
+    r"(<\s*script\b|javascript\s*:|vbscript\s*:|data\s*:\s*text/html|<\s*foreignObject\b|<\s*iframe\b|<\s*object\b|<\s*embed\b|\bon[a-z]+\s*=)",
+    re.IGNORECASE,
+)
+
+
+def validar_svg_seguro(arquivo, nome: str = "imagem.svg") -> None:
+    """Valida que o SVG é bem-formado (contém tag <svg) e não possui vetores XSS."""
+    conteudo_bytes = _ler_cabecalho_arquivo(arquivo, max_bytes=TAMANHO_MAXIMO_IMAGEM_BRANDING_BYTES)
+    texto = conteudo_bytes.decode("utf-8", errors="ignore")
+    if "<svg" not in texto.lower():
+        raise ValidationError(f"O arquivo '{nome}' não é um documento SVG válido.")
+    if _SVG_XSS_RE.search(texto):
+        raise ValidationError(
+            f"O arquivo SVG '{nome}' contém elementos ou scripts potencialmente maliciosos (XSS) e foi rejeitado."
+        )
+
+
 def validar_arquivo_anexo(arquivo) -> None:
     """
-    Valida se o arquivo não excede 25 MB e pertence à lista de extensões seguras autorizadas.
-    Lança ValidationError caso viole as regras de governança.
+    Valida se o arquivo não excede 25 MB, pertence à lista de extensões seguras autorizadas
+    e possui assinatura binária (magic bytes) coerente com a extensão.
     """
     if not arquivo:
         return
@@ -60,6 +135,9 @@ def validar_arquivo_anexo(arquivo) -> None:
         raise ValidationError(
             f"O arquivo '{nome}' possui {tamanho_mb:.1f} MB, excedendo o limite máximo permitido de {TAMANHO_MAXIMO_ANEXO_MB} MB."
         )
+
+    header = _ler_cabecalho_arquivo(arquivo, max_bytes=512)
+    _validar_magic_bytes(extensao, header, nome)
 
 
 def validar_cnpj(valor: str) -> str:
@@ -103,6 +181,18 @@ def validar_cnpj(valor: str) -> str:
     return cnpj
 
 
+_HEX_COLOR_RE = re.compile(r"^#[0-9A-Fa-f]{6}$")
+
+
+def validar_cor_hex(valor: str) -> str:
+    """Valida cor hexadecimal no formato #RRGGBB (P19.1)."""
+    if not valor or not _HEX_COLOR_RE.fullmatch(str(valor).strip()):
+        raise ValidationError(
+            "A cor primária deve estar no formato hexadecimal #RRGGBB (ex.: #4F46E5)."
+        )
+    return str(valor).strip().upper()
+
+
 TAMANHO_MAXIMO_IMAGEM_BRANDING_BYTES = 5 * 1024 * 1024  # 5 MB
 EXTENSOES_IMAGEM_BRANDING = {"png", "jpg", "jpeg", "webp", "svg"}
 
@@ -130,8 +220,10 @@ def validar_imagem_branding(arquivo) -> None:
             f"A imagem '{nome}' possui {tamanho_mb:.1f} MB. O tamanho máximo permitido para branding é 5.0 MB."
         )
 
-    # Verificação de integridade com Pillow para imagens rasterizadas
-    if ext in {"png", "jpg", "jpeg", "webp"}:
+    # Verificação de integridade com Pillow para imagens rasterizadas e anti-XSS para SVG
+    if ext == "svg":
+        validar_svg_seguro(arquivo, nome=nome)
+    elif ext in {"png", "jpg", "jpeg", "webp"}:
         try:
             from PIL import Image
             # Se for um objeto InMemoryUploadedFile ou FieldFile, testamos sem perder o ponteiro
