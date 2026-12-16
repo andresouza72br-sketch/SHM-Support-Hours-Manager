@@ -1,45 +1,65 @@
-# Lacunas Técnicas, Débitos e Roadmap de Evolução (Gaps & Roadmap)
+# Lacunas Remanescentes — SHM - Support Hours Manager
 
-> Gerado pelo **Reversa Reviewer** em 2026-10-08  
-> Sistema: **SHM 2.6 (Release 2.6 Branding)**  
-> Status: **0 LACUNAS BLOQUEANTES NO DOMÍNIO — SISTEMA 100% HOMOLOGADO** 🟢
-
----
-
-## 1. Débitos Técnicos do Legado
-
-| ID | Módulo | Severidade | Descrição da Lacuna | Status / Mitigação |
-|---|---|:---:|---|---|
-| **GAP-01** | `contratos` / `core` | Baixa | Armazenamento local de arquivos anexados (`MEDIA_ROOT`). | 🟢 Mitigado pela Feature 011: Storage Híbrido Local-First na VPS com espelhamento contínuo no Google Drive corporativo e hash SHA-256 em streaming. |
-| **GAP-02** | `ciclos` | Baixa | Ausência de limitação de tentativas para Magic Link inválido. | Implementar rate limit por IP (ex: `django-ratelimit`) para mitigar tentativas de força bruta no endpoint público. |
-| **GAP-03** | `saldo` | Média | Reversão de operações via estorno é manual. | Criar endpoint de estorno atômico vinculado ao `HistoricoSaldo` para auditabilidade direta. |
-| **GAP-04** | `frontend` | Baixa | Bundle inicial do Vite pode ser otimizado via lazy-loading das 22 rotas. | Implementar `React.lazy()` e `Suspense` em rotas secundárias da SPA. |
+> Gerado pelo **Reversa Reviewer** em 2026-12-16 (`doc_level: detalhado`) — substitui a versão de 2026-10-08
+> Base: re-extração completa de 2026-12-15 + 19 respostas de [`questions.md`](file:///home/andre/Work/active/shm/_reversa_sdd/questions.md)
+> Escala de severidade: **Crítico** (bloqueia a definição canônica de uma regra de domínio) · **Moderado** (decisão técnica ou contrato incompleto, não bloqueia reimplementação) · **Cosmético** (melhoria sem impacto funcional)
 
 ---
 
-## 2. Funcionalidades Entregues e Homologadas
+## Resumo
 
-| ID Original | Feature Implementada | Módulo | Status |
-|---|---|:---:|:---:|
-| **FEAT-ROAD-04** | Trava de Tolerância de +30% no aceite de ciclos | `ciclos` | 🟢 Entregue & Homologado (`001-trava-tolerancia-ciclos`) |
-| **FEAT-ROAD-03** | Assistente de Migração e Aproveitamento de Saldo | `saldo` / `contratos` | 🟢 Entregue & Homologado (`002-migracao-saldo-contratos`) |
-| **FEAT-003** | Supressão de Notificações para o Autor da Ação | `notificacoes` | 🟢 Entregue & Homologado (`003-nao-enviar-para-autor`) |
-| **FEAT-004** | Anexos em Chamados, Ciclos e Comentários | `pedidos` / `comunicacao` | 🟢 Entregue & Homologado (`004-anexos-pedidos-ciclos-msgs`) |
-| **FEAT-005** | Trilha Forense Imutável com Hash Chaining RFC 8785 | `contratos` / `core` | 🟢 Entregue & Homologado (`005-auditoria-hash-chaining`) |
-| **FEAT-006** | Página de Documentação Pericial com TOC Flutuante e Scroll Suave | `frontend` | 🟢 Entregue & Homologado (`006-doc-auditoria-forense`) |
-| **FEAT-007** | Módulo Schedule com Integração Google Calendar & Meet e Lembretes | `schedule` / `frontend` | 🟢 Entregue & Homologado (`007-modulo-schedule-google-meet`) |
-| **FEAT-008** | Desacoplamento Consolidação Hash Chaining e Governança Notificações | `frontend` / `contratos` | 🟢 Entregue & Homologado (`008-desacoplamento-hash-chaining`) |
-| **FEAT-011** | Storage Híbrido Local-First na VPS com Espelhamento Google Drive | `core` / `contratos` | 🟢 Entregue & Homologado (`011-storage-hibrido-vps-drive`) |
-| **FEAT-012** | Extrato Oficial do Contrato em PDF Dual-Engine (WeasyPrint/ReportLab) & Raio-X | `contratos` / `frontend` | 🟢 Entregue & Homologado (`012-extrato-contrato-weasyprint`) |
-| **FEAT-013** | Branding Corporativo Singleton (Logotipo 5MB e Dados da Empresa) | `core` / `frontend` | 🟢 Entregue & Homologado (`013-branding-empresa-suporte`) |
+| Severidade | Quantidade |
+|------------|-----------:|
+| 🔴 Crítico | 1 |
+| 🟡 Moderado | 7 |
+| ⚪ Cosmético | 2 |
+| **Total** | **10** |
 
 ---
 
-## 3. Roadmap de Novas Funcionalidades (Backlog Futuro)
+## 🔴 Crítico
 
-| ID | Módulo | Prioridade | Funcionalidade Futura | Descrição Técnica |
-|---|---|:---:|---|---|
-| **FEAT-ROAD-01** | `notificacoes` | Alta | Notificações via Telegram Bot | Integração com Telegram Bot API para envio de alertas de chamado e botões inline de aprovação rápida. |
-| **FEAT-ROAD-02** | `notificacoes` | Média | Notificações via WhatsApp Business | Disparo de mensagens transacionais e links via WhatsApp Business API / Webhooks. |
-| **FEAT-ROAD-05** | `core` | Baixa | Suporte a S3/MinIO adicional | Adaptador plugável alternativo para clientes que exigem storage AWS/MinIO em vez de Google Drive. |
+### GAP-C01 — Regra canônica da trava de +30% (justificativa vs. aditivo)
+- **Origem:** `questions.md#pergunta-12.1` — respondida apenas no sub-item 12.2.
+- **Conflito:** a decisão histórica `Q-01` / `ADR-008` exige aditivo/reorçamento acima de +30%. Já o código atual (`backend/apps/ciclos/services.py:221-236`) aceita formalizar o aceite com `justificativa_excedente` + auditoria forense N1.
+- **Já decidido:** a trava também vale em `solicitar_aceite` (12.2). 🟢
+- **Specs afetadas:** `ciclos/requirements.md` (RN-CIC-07), `domain.md` §5, `adrs/008-trava-tolerancia-ciclos.md`, `architecture.md` (DT-07), `user-stories/fluxo-trava-tolerancia-ciclos.md`.
+- **Ação:** o usuário precisa escolher a regra que vale. Até lá, as specs mantêm o comportamento do código atual.
 
+---
+
+## 🟡 Moderado
+
+| ID | Origem | Lacuna | Specs afetadas |
+|----|--------|--------|----------------|
+| **GAP-M01** | `questions.md#pergunta-12.3` (sem resposta) | Fluxo formal de serviço para `StatusCiclo.CANCELADO` e `perform_destroy` com recálculo do status do pedido. Hoje o estado só é atingido via CRUD/Admin. | `ciclos/design.md`, `ciclos/tasks.md`, `state-machines.md` |
+| **GAP-M02** | `questions.md#pergunta-7.5` (resposta não conclusiva) | `POST /pedidos/{id}/sincronizar_storage/`: continua síncrono ou passa a rodar em background? A integridade multi-tenant foi confirmada. Por enquanto vale o modo síncrono do legado, até a migração para fila durável (GAP-M05). | `pedidos/design.md`, `pedidos/tasks.md` |
+| **GAP-M03** | `questions.md#pergunta-17.2` | Implementação de `StatusAgendamento` (`em_andamento`, `realizado`) e RSVP (`StatusPresenca`) confirmada, mas faltam contratos HTTP, payloads e gatilhos (manual × automático por horário). | `schedule/design.md`, `schedule/tasks.md`, `state-machines.md` |
+| **GAP-M04** | `questions.md#pergunta-18.1` | Serviço periódico dedicado com tarefa agendada única confirmado, mas a tecnologia não foi escolhida (container `cron` × Celery Beat × outro) e faltam as frequências dos 4 comandos. | `deployment.md`, `core/tasks.md`, `notificacoes/tasks.md`, `schedule/tasks.md` |
+| **GAP-M05** | `questions.md#pergunta-18.2` | Migração das threads daemon do Storage Híbrido para fila durável confirmada, mas a tecnologia não foi escolhida (Celery/RQ × job de recuperação de registros em `SINCRONIZANDO`). | `core/design.md`, `core/tasks.md` |
+| **GAP-M06** | `schedule/edge-cases.md` (`EC-SCH-10`) | Filtros inválidos em `GET /api/v1/schedule/agendamentos/` (`data_inicio_*`, `cliente`) podem devolver HTTP 500. Não fez parte das perguntas; o comportamento esperado provável (HTTP 400) ainda não foi validado. | `schedule/contracts.md`, `user-stories/fluxo-agendamento-reunioes-e-meet.md` |
+| **GAP-M07** | `architecture.md` (DT-04) | O repositório não tem pipeline CI/CD (`.github/workflows/`). Não há decisão registrada. | `architecture.md`, `deployment.md` |
+
+---
+
+## ⚪ Cosmético
+
+| ID | Origem | Lacuna | Sugestão |
+|----|--------|--------|----------|
+| **GAP-X01** | `gaps.md` v2026-10-08 (GAP-02) | Sem rate limit por IP nos endpoints públicos de Magic Link (login, ciclo, aceite). | Adotar `django-ratelimit` ou throttling do DRF (`AnonRateThrottle`). |
+| **GAP-X02** | `gaps.md` v2026-10-08 (GAP-04) | Bundle inicial da SPA sem lazy-loading das rotas. | `React.lazy()` + `Suspense` nas rotas secundárias, junto com a modularização dos componentes > 1.200 linhas (`questions.md#pergunta-19.2`). |
+
+---
+
+## Lacunas da versão anterior já resolvidas
+
+| ID anterior | Resolução |
+|-------------|-----------|
+| GAP-01 (armazenamento local `MEDIA_ROOT`) | Mitigado pela feature `011-storage-hibrido-vps-drive`. 🟢 |
+| GAP-03 (estorno manual de saldo) | A spec alvo define fluxo de serviço, endpoint e permissão para `ESTORNO` (`questions.md#pergunta-15.1`). 🟢 |
+
+---
+
+## Lacunas resolvidas nesta revisão (referência)
+
+Todas as perguntas 1–11, 13–16 e 19 foram resolvidas por completo, assim como os itens 12.2, 17.1 e 18.3. Elas viraram requisitos-alvo 🟢 nas specs das units, marcados com a referência `questions.md#pergunta-N`.
