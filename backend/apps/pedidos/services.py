@@ -2,6 +2,7 @@ import logging
 from django.db import transaction
 from django.utils import timezone
 from django.core.exceptions import ValidationError
+from rest_framework.exceptions import PermissionDenied
 from apps.pedidos.models import Pedido, StatusPedido, AnexoPedido
 from apps.core.validators import validar_arquivo_anexo
 
@@ -54,6 +55,23 @@ class PedidoService:
         Cria um novo pedido de suporte com protocolo sequencial OSYYYYMMNNNN,
         vincula o cliente correto, armazena até 10 arquivos anexos e dispara evento de notificação.
         """
+        if contrato is not None:
+            is_empresa_ou_staff = bool(
+                getattr(usuario, "is_empresa", False)
+                or getattr(usuario, "is_staff", False)
+                or getattr(usuario, "is_superuser", False)
+            )
+            if not is_empresa_ou_staff:
+                user_cliente_id = getattr(usuario, "cliente_id", None)
+                if not user_cliente_id or contrato.cliente_id != user_cliente_id:
+                    raise PermissionDenied(
+                        "Você não tem permissão para abrir pedidos em um contrato de outro cliente."
+                    )
+
+            from apps.contratos.models import StatusContrato
+            if contrato.status != StatusContrato.ATIVO:
+                raise ValidationError("Novos pedidos só podem ser abertos em contratos com status ativo.")
+
         if arquivos:
             if len(arquivos) > 10:
                 raise ValidationError("Limite máximo de 10 arquivos por pedido excedido.")
@@ -131,11 +149,36 @@ class PedidoService:
             novo_status = StatusPedido.EM_EXECUCAO
         elif ciclos.filter(status=StatusCiclo.ORCADO).exists():
             novo_status = StatusPedido.EM_ORCAMENTO
+        elif not ciclos.exclude(status=StatusCiclo.CANCELADO).exists():
+            novo_status = StatusPedido.CANCELADO
         elif not ciclos.exclude(status__in=[StatusCiclo.ACEITO, StatusCiclo.CANCELADO]).exists():
             novo_status = StatusPedido.CONCLUIDO
         else:
             novo_status = StatusPedido.ABERTO
 
         if pedido.status != novo_status:
+            status_anterior = pedido.status
             pedido.status = novo_status
             pedido.save(update_fields=["status", "atualizado_em"])
+
+            if novo_status == StatusPedido.CANCELADO and pedido.contrato:
+                try:
+                    from apps.contratos.forensic_service import ForensicAuditService
+                    from apps.contratos.models import NivelRelevanciaAudit
+                    ForensicAuditService.registrar_evento(
+                        tipo_evento="PEDIDO_CANCELADO_AUTOMATICAMENTE",
+                        descricao=(
+                            f"Pedido {pedido.protocolo} transitou automaticamente de '{status_anterior}' "
+                            f"para 'cancelado' (todos os ciclos vinculados estão cancelados)."
+                        ),
+                        nivel_relevancia=NivelRelevanciaAudit.N2,
+                        contrato=pedido.contrato,
+                        dados_payload={
+                            "pedido_id": pedido.id,
+                            "protocolo": pedido.protocolo,
+                            "status_anterior": status_anterior,
+                            "status_novo": novo_status,
+                        },
+                    )
+                except Exception:
+                    pass

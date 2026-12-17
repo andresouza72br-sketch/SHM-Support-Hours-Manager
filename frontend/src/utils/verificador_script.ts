@@ -10,85 +10,116 @@ export const SCRIPT_PYTHON_VERIFICADOR = `#!/usr/bin/env python3
 """
 SHM (Support Hours Manager) - Verificador Pericial Independente de Trilha Forense
 Algoritmo de validação determinística de encadeamento criptográfico de hashes (Hash Chaining).
-Em conformidade com a RFC 8785 (JSON Canonicalization Scheme) e FIPS 180-4 (SHA-256).
+Em conformidade com a RFC 8785 (JSON Canonicalization Scheme), FIPS 180-4 (SHA-256)
+e paridade exata com backend/apps/core/canonical_json.py.
 
 Uso:
   python verificador_independente.py --arquivo trilha_contrato_12.json
   cat trilha.json | python verificador_independente.py --stdin
 """
 
-import sys
-import json
-import hashlib
 import argparse
+import hashlib
+import json
+import sys
+import uuid
+from datetime import date, datetime
+from decimal import Decimal
 from typing import Any, Dict, List, Tuple
 
 GENESIS_BLOCK_HASH = "0" * 64
+EMPTY_PAYLOAD_HASH = hashlib.sha256(b"").hexdigest()
+
+
+def _normalize_canonical_value(val: Any) -> Any:
+    """
+    Normaliza recursivamente estruturas de dados para conformidade com JSON Canônico (RFC 8785)
+    e padronização de tipos primitivos (Decimais com 2 casas, datas ISO 8601, UUIDs e chaves ordenadas).
+    """
+    if isinstance(val, dict):
+        return {k: _normalize_canonical_value(val[k]) for k in sorted(val.keys())}
+    if isinstance(val, (list, tuple)):
+        return [_normalize_canonical_value(item) for item in val]
+    if isinstance(val, Decimal):
+        return f"{val:.2f}"
+    if isinstance(val, (datetime, date)):
+        return val.isoformat()
+    if isinstance(val, uuid.UUID):
+        return str(val)
+    return val
+
 
 def canonicalize_rfc8785(data: Any) -> str:
     """
-    Serialização JSON determinística conforme a especificação RFC 8785 (JCS):
-    - Ordenação lexicográfica de chaves UTF-16 / UTF-8
-    - Formatação numérica sem variações de ponto flutuante
-    - Supressão de espaços e quebras de linha
+    Serialização JSON determinística conforme backend/apps/core/canonical_json.py (RFC 8785):
+    - Retorna "{}" para None ou {}
+    - Ordenação alfabética estrita de chaves
+    - Supressão total de espaços em branco (separadores compactos)
+    - Codificação UTF-8 sem escape de caracteres não-ASCII
     """
-    if data is None:
-        return "null"
-    elif isinstance(data, bool):
-        return "true" if data else "false"
-    elif isinstance(data, (int, float)):
-        if isinstance(data, float):
-            # Formatação estrita com até duas casas decimais se representar moeda/horas
-            if data.is_integer():
-                return f"{int(data)}"
-            return f"{data:.2f}".rstrip('0').rstrip('.') if '.' in f"{data:.2f}" else f"{data:.2f}"
-        return str(data)
-    elif isinstance(data, str):
-        return json.dumps(data, ensure_ascii=False)
-    elif isinstance(data, list):
-        items = [canonicalize_rfc8785(item) for item in data]
-        return "[" + ",".join(items) + "]"
-    elif isinstance(data, dict):
-        sorted_keys = sorted(data.keys())
-        entries = [
-            json.dumps(key, ensure_ascii=False) + ":" + canonicalize_rfc8785(data[key])
-            for key in sorted_keys
-        ]
-        return "{" + ",".join(entries) + "}"
-    else:
-        return json.dumps(str(data), ensure_ascii=False)
+    if data is None or data == {}:
+        return "{}"
+    normalized = _normalize_canonical_value(data)
+    return json.dumps(
+        normalized,
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    )
 
-def calcular_hash_evento(previous_hash: str, payload: Any) -> str:
+
+def calcular_payload_hash(data: Any) -> str:
     """
-    Calcula a dispersão SHA-256 do elo:
-    hash = SHA-256(previous_hash || canonical_json(payload))
+    Calcula a dispersão SHA-256 determinística da carga útil em formato canônico.
+    Para dados vazios (None, {} ou ""), retorna EMPTY_PAYLOAD_HASH.
     """
-    payload_canonica = canonicalize_rfc8785(payload)
-    conteudo_para_hash = f"{previous_hash}{payload_canonica}"
-    return hashlib.sha256(conteudo_para_hash.encode("utf-8")).hexdigest()
+    if data is None or data == {} or data == "":
+        return EMPTY_PAYLOAD_HASH
+    return hashlib.sha256(canonicalize_rfc8785(data).encode("utf-8")).hexdigest()
+
+
+def calcular_hash_evento(
+    previous_hash: str,
+    sequencia: int,
+    timestamp_iso: str,
+    usuario_id: Any,
+    tipo_evento: str,
+    payload_hash: str,
+) -> str:
+    """
+    Calcula a dispersão SHA-256 do elo pericial corrente conforme RN-10:
+    SHA-256(previous_hash|sequencia|timestamp_iso|usuario_id|tipo_evento|payload_hash)
+    """
+    prev = previous_hash or GENESIS_BLOCK_HASH
+    user_str = str(usuario_id) if usuario_id is not None else ""
+    token = f"{prev}|{sequencia}|{timestamp_iso}|{user_str}|{tipo_evento}|{payload_hash}"
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
 
 def validar_trilha_forense(eventos: List[Dict[str, Any]]) -> Tuple[bool, List[str], Dict[str, Any]]:
     """
     Executa a varredura pericial completa sobre a cadeia de eventos fornecida.
     """
-    logs = []
-    estatisticas = {
+    logs: List[str] = []
+    estatisticas: Dict[str, Any] = {
         "total_eventos": len(eventos),
         "eventos_validos": 0,
         "particoes_analisadas": set(),
         "status_geral": "INTEGRA",
         "indice_corrompido": None,
-        "detalhes_falha": None
+        "detalhes_falha": None,
     }
 
     if not eventos:
         return True, ["Aviso: Lista de eventos vazia. Nenhum nó para verificar."], estatisticas
 
-    # Ordenar por sequence_number e id caso venham fora de ordem
-    eventos_ordenados = sorted(eventos, key=lambda x: (x.get("sequence_number", 0), x.get("id", 0)))
-    
+    eventos_ordenados = sorted(
+        eventos,
+        key=lambda x: (x.get("sequencia", 0), str(x.get("id", ""))),
+    )
+
     hash_esperado_anterior = GENESIS_BLOCK_HASH
-    particao_atual = eventos_ordenados[0].get("partition", "desconhecida")
+    particao_atual = eventos_ordenados[0].get("particao", "desconhecida")
     estatisticas["particoes_analisadas"].add(particao_atual)
 
     logs.append(f"[INÍCIO DA PERÍCIA] Partição: {particao_atual} | Total de elos: {len(eventos_ordenados)}")
@@ -96,10 +127,15 @@ def validar_trilha_forense(eventos: List[Dict[str, Any]]) -> Tuple[bool, List[st
 
     for idx, evento in enumerate(eventos_ordenados):
         evento_id = evento.get("id", idx + 1)
-        seq = evento.get("sequence_number", idx + 1)
+        seq = evento.get("sequencia", idx + 1)
+        particao = evento.get("particao", particao_atual)
+        estatisticas["particoes_analisadas"].add(particao)
+
         prev_hash = evento.get("previous_hash", "")
         curr_hash = evento.get("current_hash", "")
-        payload = evento.get("payload", {})
+        tipo_evento = evento.get("tipo_evento", "")
+        ts_iso = evento.get("timestamp") or evento.get("timestamp_utc") or evento.get("timestamp_iso") or ""
+        usuario_id = evento["usuario_id"] if "usuario_id" in evento else evento.get("usuario")
 
         # 1. Verificar continuidade do elo anterior
         if prev_hash != hash_esperado_anterior:
@@ -114,14 +150,49 @@ def validar_trilha_forense(eventos: List[Dict[str, Any]]) -> Tuple[bool, List[st
             estatisticas["detalhes_falha"] = msg
             return False, logs, estatisticas
 
-        # 2. Recalcular o hash do payload atual
-        hash_recalculado = calcular_hash_evento(prev_hash, payload)
+        # 2. Verificar payload_hash (e cross-check com dados_payload quando presente)
+        payload_hash = evento.get("payload_hash")
+        if "dados_payload" in evento:
+            payload_hash_calculado = calcular_payload_hash(evento.get("dados_payload"))
+            if payload_hash and payload_hash != payload_hash_calculado:
+                msg = (
+                    f"[FALHA DE PAYLOAD] No evento #{evento_id} (seq {seq}):\\n"
+                    f"  payload_hash registrado : {payload_hash}\\n"
+                    f"  payload_hash recalculado: {payload_hash_calculado}"
+                )
+                logs.append(msg)
+                estatisticas["status_geral"] = "ADULTERADA"
+                estatisticas["indice_corrompido"] = seq
+                estatisticas["detalhes_falha"] = msg
+                return False, logs, estatisticas
+            payload_hash = payload_hash_calculado
+        elif not payload_hash:
+            payload_hash = EMPTY_PAYLOAD_HASH
+
+        # 3. Recalcular current_hash com encadeamento oficial
+        hash_recalculado = calcular_hash_evento(
+            previous_hash=prev_hash,
+            sequencia=seq,
+            timestamp_iso=ts_iso,
+            usuario_id=usuario_id,
+            tipo_evento=tipo_evento,
+            payload_hash=payload_hash,
+        )
+        if hash_recalculado != curr_hash and isinstance(ts_iso, str) and ts_iso.endswith("Z"):
+            hash_recalculado = calcular_hash_evento(
+                previous_hash=prev_hash,
+                sequencia=seq,
+                timestamp_iso=ts_iso[:-1] + "+00:00",
+                usuario_id=usuario_id,
+                tipo_evento=tipo_evento,
+                payload_hash=payload_hash,
+            )
+
         if hash_recalculado != curr_hash:
             msg = (
                 f"[FALHA CRIPTOGRÁFICA] No evento #{evento_id} (seq {seq}):\\n"
                 f"  current_hash registrado : {curr_hash}\\n"
-                f"  hash recalculado pericial: {hash_recalculado}\\n"
-                f"  payload analisado: {payload}"
+                f"  hash recalculado pericial: {hash_recalculado}"
             )
             logs.append(msg)
             estatisticas["status_geral"] = "ADULTERADA"
@@ -136,10 +207,11 @@ def validar_trilha_forense(eventos: List[Dict[str, Any]]) -> Tuple[bool, List[st
     logs.append(f"[CONCLUSÃO PERICIAL] Cadeia 100% íntegra. {estatisticas['eventos_validos']} nós verificados com sucesso.")
     return True, logs, estatisticas
 
+
 def main():
     parser = argparse.ArgumentParser(
         description="SHM - Verificador Independente de Trilha Forense (RFC 8785 + SHA-256)",
-        epilog="Desenvolvido para auditoria forense judicial e investigações policiais."
+        epilog="Desenvolvido para auditoria forense judicial e investigações policiais.",
     )
     parser.add_argument("-a", "--arquivo", help="Caminho do arquivo JSON contendo os eventos exportados")
     parser.add_argument("-s", "--stdin", action="store_true", help="Lê o fluxo JSON diretamente da entrada padrão (stdin)")
@@ -165,9 +237,15 @@ def main():
         parser.print_help()
         sys.exit(1)
 
-    eventos = dados_json if isinstance(dados_json, list) else dados_json.get("eventos", [])
+    if isinstance(dados_json, list):
+        eventos = dados_json
+    elif isinstance(dados_json, dict):
+        eventos = dados_json.get("eventos") or dados_json.get("results") or dados_json.get("trilha") or []
+    else:
+        eventos = None
+
     if not isinstance(eventos, list):
-        print("[ERRO] Formato inválido: esperava lista de eventos ou objeto com chave 'eventos'.", file=sys.stderr)
+        print("[ERRO] Formato inválido: esperava lista de eventos ou objeto com chave 'eventos'/'results'/'trilha'.", file=sys.stderr)
         sys.exit(2)
 
     valido, logs, stats = validar_trilha_forense(eventos)
@@ -182,6 +260,7 @@ def main():
             print(logs[-1])
 
     sys.exit(0 if valido else 1)
+
 
 if __name__ == "__main__":
     main()

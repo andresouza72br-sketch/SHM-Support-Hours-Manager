@@ -15,6 +15,9 @@ fi
 echo "==> Aplicando migrations..."
 python manage.py migrate --noinput
 
+echo "==> Garantindo configurações padrão de notificações..."
+python manage.py seed_notificacoes_config
+
 echo "==> Coletando arquivos estáticos..."
 python manage.py collectstatic --noinput
 

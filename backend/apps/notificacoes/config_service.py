@@ -444,6 +444,22 @@ CONFIGURACOES_PADRAO = [
         "bloqueado_edicao": False,
     },
     {
+        "codigo": "CONTRATO_EXTRATO_OFICIAL",
+        "categoria": CategoriaNotificacao.CONTRATOS,
+        "nome": "Envio de Extrato Oficial de Contrato (PDF)",
+        "descricao": "Disparado quando o extrato oficial em PDF do contrato é enviado por e-mail (manual ou mensal).",
+        "ativo_email": True,
+        "ativo_in_app": False,
+        "notificar_empresa_admin": False,
+        "notificar_empresa_tecnico": False,
+        "notificar_cliente_gerente": True,
+        "notificar_cliente_comum": False,
+        "notificar_gestor_contrato": True,
+        "notificar_emails_cc": True,
+        "nao_enviar_autor": False,
+        "bloqueado_edicao": False,
+    },
+    {
         "codigo": "CLIENTE_EXCLUSAO",
         "categoria": CategoriaNotificacao.CLIENTES,
         "nome": "Exclusão Definitiva de Cliente (LGPD)",
@@ -579,18 +595,14 @@ class NotificacaoConfigService:
     @staticmethod
     def garantir_configuracoes_padrao():
         """
-        Garante idempotentemente que todas as configurações padrão existam no banco de dados.
-        Sincroniza o campo nao_enviar_autor caso o registro já exista.
+        Garante idempotentemente que todas as configurações padrão existam no banco de dados,
+        preservando customizações administrativas em registros já existentes.
         """
         for item in CONFIGURACOES_PADRAO:
-            cfg, created = ConfiguracaoNotificacao.objects.get_or_create(
+            ConfiguracaoNotificacao.objects.get_or_create(
                 codigo=item["codigo"],
                 defaults=item,
             )
-            if not created and "nao_enviar_autor" in item:
-                if cfg.nao_enviar_autor != item["nao_enviar_autor"]:
-                    cfg.nao_enviar_autor = item["nao_enviar_autor"]
-                    cfg.save(update_fields=["nao_enviar_autor"])
 
     @staticmethod
     def obter_configuracao(codigo: str) -> ConfiguracaoNotificacao | None:
@@ -651,8 +663,13 @@ class NotificacaoConfigService:
         if cfg.notificar_cliente_comum and cliente_obj:
             destinatarios_usuarios.update(User.objects.filter(cliente=cliente_obj, role=UserRole.CLIENTE_ANALISTA, is_active=True))
 
-        # Se operador do ciclo estiver ativo, adiciona
-        if ciclo and ciclo.operador and ciclo.operador.is_active:
+        # Se operador do ciclo estiver ativo e a equipe da empresa estiver habilitada na regra, adiciona
+        if (
+            (cfg.notificar_empresa_tecnico or cfg.notificar_empresa_admin)
+            and ciclo
+            and ciclo.operador
+            and ciclo.operador.is_active
+        ):
             destinatarios_usuarios.add(ciclo.operador)
 
         # Regra de envio para o autor da ação:

@@ -16,21 +16,15 @@ import {
 import { clientService } from '../../api/client'
 import { useToast } from '../../contexts/ToastContext'
 import { GravadorAudio } from './GravadorAudio'
+import {
+  EXTENSOES_PERMITIDAS,
+  EXTENSOES_PROIBIDAS,
+  MAX_TAMANHO_ANEXO_BYTES,
+} from '../../utils/fileValidation'
 import type { Contrato, Pedido, PrioridadePedido } from '../../types'
 
 const MAX_ARQUIVOS_PEDIDO = 10
-const MAX_TAMANHO_BYTES = 25 * 1024 * 1024 // 25 MB
-
-const EXTENSOES_PERMITIDAS = new Set([
-  'pdf', 'docx', 'doc', 'xlsx', 'xls', 'csv', 'txt', 'odt', 'ods', 'rtf',
-  'png', 'jpg', 'jpeg', 'webp', 'gif', 'svg',
-  'mp3', 'wav', 'ogg', 'm4a',
-  'zip', 'rar', '7z', 'tar', 'gz',
-])
-
-const EXTENSOES_PROIBIDAS = new Set([
-  'exe', 'bat', 'cmd', 'sh', 'bin', 'com', 'scr', 'vbs', 'js', 'msi', 'jar', 'apk',
-])
+const MAX_TAMANHO_BYTES = MAX_TAMANHO_ANEXO_BYTES
 
 function formatarTamanho(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`
@@ -162,7 +156,7 @@ export function NovoPedidoModal({
 
   const { data: contratosRaw = [] } = useQuery({
     queryKey: ['contratos'],
-    queryFn: clientService.contratos.list,
+    queryFn: () => clientService.contratos.list(),
     enabled: isOpen,
   })
 

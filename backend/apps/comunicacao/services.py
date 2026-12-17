@@ -1,6 +1,7 @@
 import logging
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from django.db import transaction
+from apps.ciclos.models import StatusCiclo
 from apps.comunicacao.models import Comentario, ReacaoComentario
 from apps.tarefas.models import Tarefa, StatusTarefa
 
@@ -47,11 +48,12 @@ class ComentarioService:
 
     @staticmethod
     def toggle_reacao(comentario, autor, tipo="like"):
-        """Toggle idempotente de reação (cria ou remove). Retorna tupla (acao, tipo, total_reacoes, reagiu)."""
+        """Toggle idempotente de curtida única por (comentario, autor) com tipo canônico 'like'."""
+        tipo_canonico = "like"
         reacao, created = ReacaoComentario.objects.get_or_create(
             comentario=comentario,
             autor=autor,
-            tipo=tipo,
+            defaults={"tipo": tipo_canonico},
         )
         if not created:
             reacao.delete()
@@ -62,7 +64,7 @@ class ComentarioService:
             user_reacted = True
 
         total_reacoes = comentario.reacoes.count()
-        return acao, tipo, total_reacoes, user_reacted
+        return acao, tipo_canonico, total_reacoes, user_reacted
 
     @staticmethod
     def converter_em_tarefa(comentario, operador, descricao=None, horas_estimadas=None):
@@ -70,12 +72,24 @@ class ComentarioService:
         if not comentario.ciclo:
             raise ValueError("Comentário deve estar vinculado a um ciclo.")
 
-        if horas_estimadas is None:
+        if comentario.tarefa_convertida_id:
+            raise ValueError("Este comentário já foi convertido em tarefa.")
+
+        if comentario.ciclo.status in (StatusCiclo.ACEITO, StatusCiclo.CANCELADO):
+            raise ValueError("Não é permitido criar, editar ou remover tarefas em um ciclo aceito ou cancelado.")
+
+        if horas_estimadas is None or horas_estimadas == "":
             horas = Decimal("1.00")
         elif isinstance(horas_estimadas, Decimal):
             horas = horas_estimadas
         else:
-            horas = Decimal(str(horas_estimadas))
+            try:
+                horas = Decimal(str(horas_estimadas))
+            except (InvalidOperation, ValueError, TypeError):
+                raise ValueError("Valor inválido para horas estimadas.")
+
+        if horas < Decimal("0.00"):
+            raise ValueError("Valor inválido para horas estimadas.")
 
         desc = descricao or comentario.texto
 

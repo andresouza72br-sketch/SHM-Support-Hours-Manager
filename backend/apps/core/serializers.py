@@ -1,7 +1,7 @@
 import os
 from rest_framework import serializers
 from apps.core.models import ConfiguracaoBranding
-from apps.core.validators import validar_cnpj, validar_imagem_branding
+from apps.core.validators import validar_cnpj, validar_cor_hex, validar_imagem_branding
 
 
 class BrandingPublicoSerializer(serializers.ModelSerializer):
@@ -111,6 +111,9 @@ class ConfiguracaoBrandingAdminSerializer(serializers.ModelSerializer):
         if obj.atualizado_por:
             return obj.atualizado_por.get_full_name() or obj.atualizado_por.username
         return None
+
+    def validate_cor_primaria_hex(self, value):
+        return validar_cor_hex(value)
 
     def validate_cnpj(self, value):
         if value:

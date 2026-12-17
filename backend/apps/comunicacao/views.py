@@ -1,20 +1,23 @@
 from rest_framework import viewsets, permissions, status
 from rest_framework.decorators import action
+from rest_framework.exceptions import PermissionDenied
 from rest_framework.response import Response
 from apps.comunicacao.models import Comentario
 from apps.comunicacao.serializers import ComentarioSerializer
 from apps.comunicacao.services import ComentarioService
-from apps.core.permissions import IsEmpresaUser
+from apps.core.permissions import IsEmpresaUser, is_empresa_admin
 
 
 class IsAuthorOrReadOnly(permissions.BasePermission):
     """
     Permissão que permite a qualquer usuário autenticado visualizar comentários,
-    mas apenas o autor original do comentário pode editá-lo ou excluí-lo.
+    mas apenas o autor original ou um EMPRESA_ADMIN (moderação) pode editar ou excluir.
     """
 
     def has_object_permission(self, request, view, obj):
         if request.method in permissions.SAFE_METHODS:
+            return True
+        if is_empresa_admin(request.user):
             return True
         return obj.autor_id == request.user.id
 
@@ -44,8 +47,11 @@ class ComentarioViewSet(viewsets.ModelViewSet):
         # Respostas vêm nested dentro do parent.
         if self.action == "list" and not self.request.query_params.get("include_replies"):
             qs = qs.filter(parent__isnull=True)
-        if not user.is_empresa and user.cliente_id:
-            qs = qs.filter(ciclo__pedido__cliente_id=user.cliente_id)
+        if not (user.is_empresa or user.is_staff or user.is_superuser):
+            if user.cliente_id:
+                qs = qs.filter(ciclo__pedido__cliente_id=user.cliente_id)
+            else:
+                return qs.none()
         return qs.order_by("criado_em")
 
     def get_serializer_context(self):
@@ -56,6 +62,13 @@ class ComentarioViewSet(viewsets.ModelViewSet):
     def perform_create(self, serializer):
         from django.core.exceptions import ValidationError as DjangoValidationError
         from rest_framework.exceptions import ValidationError as DRFValidationError
+
+        user = self.request.user
+        ciclo = serializer.validated_data.get("ciclo")
+        if ciclo is not None and not (user.is_empresa or user.is_staff or user.is_superuser):
+            if not user.cliente_id or ciclo.pedido.cliente_id != user.cliente_id:
+                raise PermissionDenied("Você não tem permissão para comentar em um ciclo de outro cliente.")
+
         arquivos = self.request.FILES.getlist("arquivos")
         if not arquivos:
             arquivos = self.request.FILES.getlist("anexos")
@@ -107,10 +120,14 @@ class ComentarioViewSet(viewsets.ModelViewSet):
         if not comentario.ciclo:
             return Response({"detail": "Comentário deve estar vinculado a um ciclo."}, status=status.HTTP_400_BAD_REQUEST)
 
-        tarefa = ComentarioService.converter_em_tarefa(
-            comentario=comentario,
-            operador=request.user,
-            descricao=request.data.get("descricao"),
-            horas_estimadas=request.data.get("horas_estimadas", "1.00"),
-        )
+        try:
+            tarefa = ComentarioService.converter_em_tarefa(
+                comentario=comentario,
+                operador=request.user,
+                descricao=request.data.get("descricao"),
+                horas_estimadas=request.data.get("horas_estimadas", "1.00"),
+            )
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+
         return Response({"detail": "Comentário convertido em tarefa com sucesso.", "tarefa_id": tarefa.id})

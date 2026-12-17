@@ -225,7 +225,7 @@ class TestScheduleNotificacoesEAuditoria:
         # 1. Notificação In-App
         notif = Notification.objects.filter(usuario=self.gerente_cliente, titulo__contains="Reunião Remarcada").first()
         assert notif is not None
-        assert novo_inicio.strftime("%d/%m/%Y") in notif.mensagem
+        assert timezone.localtime(novo_inicio).strftime("%d/%m/%Y") in notif.mensagem
 
         # 2. E-mail de Remarcação
         assert len(mail.outbox) >= 1

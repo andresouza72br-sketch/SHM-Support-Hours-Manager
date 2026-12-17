@@ -20,8 +20,10 @@ import {
   GripVertical,
   Building2,
   Calendar,
+  Ban,
 } from 'lucide-react'
 import { AppLayout } from '../components/layout/AppLayout'
+import { ConfirmModal } from '../components/ui/ConfirmModal'
 import { ModalAgendamento } from '../components/schedule/ModalAgendamento'
 import { clientService } from '../api/client'
 import { useAuth } from '../contexts/AuthContext'
@@ -52,11 +54,13 @@ function getIconeArquivo(nome: string) {
 function CicloItem({
   c,
   apresentarOrcamentoMutation,
+  onSolicitarCancelamento,
   navigate,
   todosAnexosPedido,
 }: {
   c: Ciclo
   apresentarOrcamentoMutation: any
+  onSolicitarCancelamento: (ciclo: Ciclo) => void
   navigate: any
   todosAnexosPedido: AnexoPedido[]
 }) {
@@ -292,6 +296,17 @@ function CicloItem({
                 <span>Ir para Execução</span>
               </button>
             ) : null}
+            {c.status !== 'aceito' && c.status !== 'cancelado' && (
+              <button
+                type="button"
+                onClick={() => onSolicitarCancelamento(c)}
+                className="inline-flex items-center gap-1.5 bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/40 dark:hover:bg-rose-900/50 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800 font-bold text-xs px-3.5 py-2.5 rounded-xl transition cursor-pointer"
+                title="Cancelar este ciclo (exige justificativa)"
+              >
+                <Ban className="w-3.5 h-3.5" />
+                <span>Cancelar Ciclo</span>
+              </button>
+            )}
           </div>
         )}
       </div>
@@ -418,6 +433,9 @@ export function AnalisePedidoPage() {
     onError: () => toast.error('Erro ao adicionar ciclo.', 'Falha'),
   })
 
+  const [cicloParaCancelar, setCicloParaCancelar] = useState<Ciclo | null>(null)
+  const [justificativaCancelamento, setJustificativaCancelamento] = useState('')
+
   const apresentarOrcamentoMutation = useMutation({
     mutationFn: ({ id, horas }: { id: number; horas: number }) =>
       clientService.ciclos.apresentarOrcamento(id, horas),
@@ -426,6 +444,22 @@ export function AnalisePedidoPage() {
       toast.success('Orçamento emitido para aprovação do cliente!', 'Orçamento Emitido')
     },
     onError: () => toast.error('Erro ao emitir orçamento.', 'Falha'),
+  })
+
+  const cancelarCicloMutation = useMutation({
+    mutationFn: ({ cicloId, justificativa }: { cicloId: number; justificativa: string }) =>
+      clientService.ciclos.cancelar(cicloId, justificativa),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['pedido', id] })
+      queryClient.invalidateQueries({ queryKey: ['pedidos'] })
+      toast.success('Ciclo cancelado e status do pedido recalculado!', 'Ciclo Cancelado')
+      setCicloParaCancelar(null)
+      setJustificativaCancelamento('')
+    },
+    onError: (err: unknown) => {
+      const detail = (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail
+      toast.error(detail || 'Erro ao cancelar ciclo.', 'Falha')
+    },
   })
 
   if (isLoading) {
@@ -752,12 +786,51 @@ export function AnalisePedidoPage() {
               key={c.id}
               c={c}
               apresentarOrcamentoMutation={apresentarOrcamentoMutation}
+              onSolicitarCancelamento={(ciclo) => setCicloParaCancelar(ciclo)}
               navigate={navigate}
               todosAnexosPedido={pedidoAnexos}
             />
           ))}
         </div>
       </div>
+
+      {/* Modal de Cancelamento de Ciclo (GAP-M01) */}
+      <ConfirmModal
+        isOpen={Boolean(cicloParaCancelar)}
+        onClose={() => {
+          setCicloParaCancelar(null)
+          setJustificativaCancelamento('')
+        }}
+        onConfirm={() => {
+          if (cicloParaCancelar) {
+            cancelarCicloMutation.mutate({
+              cicloId: cicloParaCancelar.id,
+              justificativa: justificativaCancelamento.trim(),
+            })
+          }
+        }}
+        title="Cancelar Ciclo"
+        badge={cicloParaCancelar ? `Ciclo #${cicloParaCancelar.id}` : undefined}
+        variant="danger"
+        icon={Ban}
+        confirmText="Confirmar Cancelamento"
+        confirmDisabled={!justificativaCancelamento.trim()}
+        isLoading={cancelarCicloMutation.isPending}
+        description={
+          <div className="space-y-3 text-left">
+            <p>
+              Esta ação marcará o ciclo como <strong>Cancelado</strong> e recalculará automaticamente o status do pedido (caso todos os ciclos fiquem cancelados, o pedido também será cancelado).
+            </p>
+            <textarea
+              rows={3}
+              value={justificativaCancelamento}
+              onChange={(e) => setJustificativaCancelamento(e.target.value)}
+              placeholder="Informe a justificativa obrigatória para cancelar este ciclo..."
+              className="w-full text-xs p-2.5 border border-rose-300 dark:border-rose-700 rounded-lg bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 font-medium focus:ring-2 focus:ring-rose-500 focus:outline-none"
+            />
+          </div>
+        }
+      />
 
       {/* Modal de Agendamento */}
       {pedido && (

@@ -62,7 +62,8 @@ class RespostaComentarioSerializer(BaseComentarioSerializer):
 
 
 class ComentarioSerializer(BaseComentarioSerializer):
-    respostas = RespostaComentarioSerializer(many=True, read_only=True)
+    MAX_DEPTH = 10
+    respostas = serializers.SerializerMethodField()
 
     class Meta:
         model = Comentario
@@ -74,3 +75,29 @@ class ComentarioSerializer(BaseComentarioSerializer):
             "criado_em", "atualizado_em",
         ]
         read_only_fields = ["id", "autor", "tarefa_convertida", "criado_em", "atualizado_em"]
+
+    def get_respostas(self, obj):
+        depth = self.context.get("_depth", 0)
+        if depth >= self.MAX_DEPTH:
+            return []
+        if hasattr(obj, "_prefetched_objects_cache") and "respostas" in obj._prefetched_objects_cache:
+            children = obj.respostas.all()
+        else:
+            children = obj.respostas.select_related("autor").prefetch_related("anexos", "reacoes").order_by("criado_em")
+        child_ctx = {**self.context, "_depth": depth + 1}
+        return ComentarioSerializer(children, many=True, context=child_ctx).data
+
+    def validate(self, attrs):
+        parent = attrs.get("parent", getattr(self.instance, "parent", None))
+        ciclo = attrs.get("ciclo", getattr(self.instance, "ciclo", None))
+
+        if parent is not None:
+            if self.instance is not None and parent.pk == self.instance.pk:
+                raise serializers.ValidationError({"parent": "Um comentário não pode ser resposta de si mesmo."})
+            if ciclo is None and parent.ciclo_id is not None:
+                attrs["ciclo"] = parent.ciclo
+                ciclo = parent.ciclo
+            elif ciclo is not None and parent.ciclo_id is not None and parent.ciclo_id != ciclo.pk:
+                raise serializers.ValidationError({"parent": "O comentário pai pertence a outro ciclo."})
+
+        return attrs

@@ -44,7 +44,11 @@ class GoogleDriveStorageService:
 
     def obter_service_account_email(self) -> Optional[str]:
         if os.getenv("GOOGLE_DRIVE_REFRESH_TOKEN"):
-            return os.getenv("GOOGLE_DRIVE_USER_EMAIL", "proj.eng.sw@gmail.com")
+            return (
+                os.getenv("GOOGLE_DRIVE_USER_EMAIL")
+                or getattr(settings, "GOOGLE_DRIVE_DEFAULT_EMAIL", "")
+                or None
+            )
         sa_json_raw = os.getenv("GOOGLE_SERVICE_ACCOUNT_JSON")
         sa_file_path = self._resolver_caminho_service_account()
         try:
@@ -60,22 +64,22 @@ class GoogleDriveStorageService:
         return None
 
     def _tem_credenciais_configuradas(self) -> bool:
-        from unittest.mock import MagicMock
-        if hasattr(self._obter_sessao_autenticada, "mock_calls") or isinstance(getattr(self, "_obter_sessao_autenticada", None), MagicMock):
-            return True
         if os.getenv("GOOGLE_DRIVE_REFRESH_TOKEN"):
             return True
         sa_json_raw = os.getenv("GOOGLE_SERVICE_ACCOUNT_JSON")
         sa_file_path = self._resolver_caminho_service_account()
         return bool(sa_json_raw or bool(sa_file_path))
 
+    OAUTH_TOKEN_CACHE_KEY = "shm_gdrive_oauth_access_token"
+
     def _obter_sessao_autenticada(self) -> requests.Session:
         session = requests.Session()
 
         from dotenv import load_dotenv
+        from django.core.cache import cache
         load_dotenv()
 
-        # 1. Prioridade: OAuth 2.0 User Credentials (proj.eng.sw@gmail.com - 5 TB Google One)
+        # 1. Prioridade: OAuth 2.0 User Credentials (com cache de access_token)
         refresh_token = os.getenv("GOOGLE_DRIVE_REFRESH_TOKEN")
         client_id = os.getenv("GOOGLE_DRIVE_OAUTH_CLIENT_ID") or os.getenv("GOOGLE_CLIENT_ID")
         client_secret = os.getenv("GOOGLE_DRIVE_OAUTH_CLIENT_SECRET") or os.getenv("GOOGLE_CLIENT_SECRET")
@@ -93,6 +97,11 @@ class GoogleDriveStorageService:
                     pass
 
         if refresh_token and client_id and client_secret:
+            cached_token = cache.get(self.OAUTH_TOKEN_CACHE_KEY)
+            if cached_token:
+                session.headers.update({"Authorization": f"Bearer {cached_token}"})
+                return session
+
             try:
                 resp = requests.post(
                     "https://oauth2.googleapis.com/token",
@@ -108,6 +117,9 @@ class GoogleDriveStorageService:
                     token_data = resp.json()
                     access_token = token_data.get("access_token")
                     if access_token:
+                        expires_in = int(token_data.get("expires_in", 3600))
+                        ttl = max(60, expires_in - 120)
+                        cache.set(self.OAUTH_TOKEN_CACHE_KEY, access_token, timeout=ttl)
                         session.headers.update({
                             "Authorization": f"Bearer {access_token}",
                         })

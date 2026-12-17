@@ -1,15 +1,23 @@
 def get_client_ip(request) -> str:
     """
-    Recupera o endereço IP real da requisição, considerando proxies e headers padrão.
+    Recupera o endereço IP real da requisição respeitando a política de proxy confiável
+    (settings.USE_X_FORWARDED_FOR e settings.TRUSTED_PROXY_COUNT) para mitigar spoofing.
     """
     if not request:
         return ""
+    from django.conf import settings
+
+    use_xff = getattr(settings, "USE_X_FORWARDED_FOR", True)
+    trusted_proxy_count = int(getattr(settings, "TRUSTED_PROXY_COUNT", 1))
     x_forwarded_for = request.META.get("HTTP_X_FORWARDED_FOR")
-    if x_forwarded_for:
-        ip = x_forwarded_for.split(",")[0].strip()
-    else:
-        ip = request.META.get("REMOTE_ADDR", "")
-    return ip or ""
+
+    if use_xff and trusted_proxy_count > 0 and x_forwarded_for:
+        ips = [part.strip() for part in x_forwarded_for.split(",") if part.strip()]
+        if ips:
+            idx = max(0, len(ips) - trusted_proxy_count)
+            return ips[idx]
+
+    return request.META.get("REMOTE_ADDR", "") or ""
 
 def get_client_user_agent(request) -> str:
     """

@@ -29,7 +29,26 @@ class CicloSerializer(serializers.ModelSerializer):
     class Meta:
         model = Ciclo
         fields = "__all__"
-        read_only_fields = ["id", "token_acesso", "criado_em", "atualizado_em"]
+        read_only_fields = [
+            "id",
+            "token_acesso",
+            "justificativa_excedente",
+            "status",
+            "horas_realizadas",
+            "apresentado_em",
+            "aprovado_em",
+            "aprovado_por",
+            "aprovado_ip",
+            "aprovado_user_agent",
+            "aprovado_metodo",
+            "aceito_em",
+            "aceito_por",
+            "aceito_ip",
+            "aceito_user_agent",
+            "aceito_metodo",
+            "criado_em",
+            "atualizado_em",
+        ]
 
     def get_anexos_referenciados(self, obj):
         from apps.pedidos.serializers import AnexoPedidoSerializer

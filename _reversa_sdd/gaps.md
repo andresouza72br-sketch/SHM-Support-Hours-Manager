@@ -1,65 +1,37 @@
 # Lacunas Remanescentes — SHM - Support Hours Manager
 
-> Gerado pelo **Reversa Reviewer** em 2026-12-16 (`doc_level: detalhado`) — substitui a versão de 2026-10-08
-> Base: re-extração completa de 2026-12-15 + 19 respostas de [`questions.md`](file:///home/andre/Work/active/shm/_reversa_sdd/questions.md)
-> Escala de severidade: **Crítico** (bloqueia a definição canônica de uma regra de domínio) · **Moderado** (decisão técnica ou contrato incompleto, não bloqueia reimplementação) · **Cosmético** (melhoria sem impacto funcional)
+> Consolidado em **2026-12-16** após conclusão das features `001` a `011` (`_reversa_forward/001..011`)  
+> Base: 19/19 respostas de [`questions.md`](file:///home/andre/orca/workspaces/shm/correcoes-reestracao/_reversa_sdd/questions.md) + fechamento integral de `GAP-C01`, `GAP-M01`–`M07` e `GAP-X01`–`X02`
 
 ---
 
 ## Resumo
 
-| Severidade | Quantidade |
-|------------|-----------:|
-| 🔴 Crítico | 1 |
-| 🟡 Moderado | 7 |
-| ⚪ Cosmético | 2 |
-| **Total** | **10** |
+| Severidade | Quantidade em Aberto |
+|------------|---------------------:|
+| 🔴 Crítico | 0 |
+| 🟡 Moderado | 0 |
+| ⚪ Cosmético | 0 |
+| **Total** | **0** |
+
+> Todas as lacunas críticas, moderadas e cosméticas identificadas na extração de 2026-12-15/16 foram resolvidas, implementadas, testadas e convergidas.
 
 ---
 
-## 🔴 Crítico
+## Histórico de Lacunas Resolvidas (2026-12-16)
 
-### GAP-C01 — Regra canônica da trava de +30% (justificativa vs. aditivo)
-- **Origem:** `questions.md#pergunta-12.1` — respondida apenas no sub-item 12.2.
-- **Conflito:** a decisão histórica `Q-01` / `ADR-008` exige aditivo/reorçamento acima de +30%. Já o código atual (`backend/apps/ciclos/services.py:221-236`) aceita formalizar o aceite com `justificativa_excedente` + auditoria forense N1.
-- **Já decidido:** a trava também vale em `solicitar_aceite` (12.2). 🟢
-- **Specs afetadas:** `ciclos/requirements.md` (RN-CIC-07), `domain.md` §5, `adrs/008-trava-tolerancia-ciclos.md`, `architecture.md` (DT-07), `user-stories/fluxo-trava-tolerancia-ciclos.md`.
-- **Ação:** o usuário precisa escolher a regra que vale. Até lá, as specs mantêm o comportamento do código atual.
-
----
-
-## 🟡 Moderado
-
-| ID | Origem | Lacuna | Specs afetadas |
-|----|--------|--------|----------------|
-| **GAP-M01** | `questions.md#pergunta-12.3` (sem resposta) | Fluxo formal de serviço para `StatusCiclo.CANCELADO` e `perform_destroy` com recálculo do status do pedido. Hoje o estado só é atingido via CRUD/Admin. | `ciclos/design.md`, `ciclos/tasks.md`, `state-machines.md` |
-| **GAP-M02** | `questions.md#pergunta-7.5` (resposta não conclusiva) | `POST /pedidos/{id}/sincronizar_storage/`: continua síncrono ou passa a rodar em background? A integridade multi-tenant foi confirmada. Por enquanto vale o modo síncrono do legado, até a migração para fila durável (GAP-M05). | `pedidos/design.md`, `pedidos/tasks.md` |
-| **GAP-M03** | `questions.md#pergunta-17.2` | Implementação de `StatusAgendamento` (`em_andamento`, `realizado`) e RSVP (`StatusPresenca`) confirmada, mas faltam contratos HTTP, payloads e gatilhos (manual × automático por horário). | `schedule/design.md`, `schedule/tasks.md`, `state-machines.md` |
-| **GAP-M04** | `questions.md#pergunta-18.1` | Serviço periódico dedicado com tarefa agendada única confirmado, mas a tecnologia não foi escolhida (container `cron` × Celery Beat × outro) e faltam as frequências dos 4 comandos. | `deployment.md`, `core/tasks.md`, `notificacoes/tasks.md`, `schedule/tasks.md` |
-| **GAP-M05** | `questions.md#pergunta-18.2` | Migração das threads daemon do Storage Híbrido para fila durável confirmada, mas a tecnologia não foi escolhida (Celery/RQ × job de recuperação de registros em `SINCRONIZANDO`). | `core/design.md`, `core/tasks.md` |
-| **GAP-M06** | `schedule/edge-cases.md` (`EC-SCH-10`) | Filtros inválidos em `GET /api/v1/schedule/agendamentos/` (`data_inicio_*`, `cliente`) podem devolver HTTP 500. Não fez parte das perguntas; o comportamento esperado provável (HTTP 400) ainda não foi validado. | `schedule/contracts.md`, `user-stories/fluxo-agendamento-reunioes-e-meet.md` |
-| **GAP-M07** | `architecture.md` (DT-04) | O repositório não tem pipeline CI/CD (`.github/workflows/`). Não há decisão registrada. | `architecture.md`, `deployment.md` |
-
----
-
-## ⚪ Cosmético
-
-| ID | Origem | Lacuna | Sugestão |
-|----|--------|--------|----------|
-| **GAP-X01** | `gaps.md` v2026-10-08 (GAP-02) | Sem rate limit por IP nos endpoints públicos de Magic Link (login, ciclo, aceite). | Adotar `django-ratelimit` ou throttling do DRF (`AnonRateThrottle`). |
-| **GAP-X02** | `gaps.md` v2026-10-08 (GAP-04) | Bundle inicial da SPA sem lazy-loading das rotas. | `React.lazy()` + `Suspense` nas rotas secundárias, junto com a modularização dos componentes > 1.200 linhas (`questions.md#pergunta-19.2`). |
-
----
-
-## Lacunas da versão anterior já resolvidas
-
-| ID anterior | Resolução |
-|-------------|-----------|
-| GAP-01 (armazenamento local `MEDIA_ROOT`) | Mitigado pela feature `011-storage-hibrido-vps-drive`. 🟢 |
-| GAP-03 (estorno manual de saldo) | A spec alvo define fluxo de serviço, endpoint e permissão para `ESTORNO` (`questions.md#pergunta-15.1`). 🟢 |
-
----
-
-## Lacunas resolvidas nesta revisão (referência)
-
-Todas as perguntas 1–11, 13–16 e 19 foram resolvidas por completo, assim como os itens 12.2, 17.1 e 18.3. Elas viraram requisitos-alvo 🟢 nas specs das units, marcados com a referência `questions.md#pergunta-N`.
+| ID | Severidade | Resolução / Feature | Status |
+|----|------------|---------------------|--------|
+| **GAP-C01** | 🔴 Crítico | Regra canônica da trava de `+30%` em `solicitar_aceite` e `aceitar_ciclo` com `justificativa_excedente` + auditoria forense N1 (`001-resolucao-gaps-c01-m01-m07`). | 🟢 Resolvido |
+| **GAP-M01** | 🟡 Moderado | Fluxo formal `POST /api/v1/ciclos/{id}/cancelar/` + recálculo determinístico de `Pedido.status` no `DELETE` (`001-resolucao-gaps-c01-m01-m07`). | 🟢 Resolvido |
+| **GAP-M02** | 🟡 Moderado | `POST /api/v1/pedidos/{id}/sincronizar_storage/` síncrono com isolamento multi-tenant (`001-resolucao-gaps-c01-m01-m07`). | 🟢 Resolvido |
+| **GAP-M03** | 🟡 Moderado | Endpoints manuais `iniciar`, `concluir` e `rsvp` em `schedule` (`001-resolucao-gaps-c01-m01-m07`). | 🟢 Resolvido |
+| **GAP-M04** | 🟡 Moderado | Container scheduler dedicado em `docker-compose.prod.yml` + remoção de thread daemon em `NotificacoesConfig.ready()` (`001-resolucao-gaps-c01-m01-m07`). | 🟢 Resolvido |
+| **GAP-M05** | 🟡 Moderado | Recuperação de registros presos em `SINCRONIZANDO` (`001`) + unificação `calcular_hash_sha256` e backfill completo (`009`). | 🟢 Resolvido |
+| **GAP-M06** | 🟡 Moderado | Validação de query params em `GET /api/v1/schedule/agendamentos/` retornando HTTP `400` (`001-resolucao-gaps-c01-m01-m07`). | 🟢 Resolvido |
+| **GAP-M07** | 🟡 Moderado | Pipeline CI/CD em `.github/workflows/ci.yml` (`001-resolucao-gaps-c01-m01-m07`). | 🟢 Resolvido |
+| **GAP-X01** | ⚪ Cosmético | `MagicLinkRateThrottle` (`AnonRateThrottle`, padrão `30/min` por IP) aplicado aos 7 endpoints públicos de Magic Link (`011-cosmeticos-rate-limit-lazy-spa`). | 🟢 Resolvido |
+| **GAP-X02** | ⚪ Cosmético | `React.lazy()` + `Suspense` nas 20 rotas secundárias, `manualChunks` no Vite (bundle inicial `1.441 kB` → `336 kB`, zero warnings) e modularização de `CicloCarousel.tsx` (`011-cosmeticos-rate-limit-lazy-spa`). | 🟢 Resolvido |
+| **P1–P10** | 🔴 Segurança | Isolamento multi-tenant, RBAC, unicidade CNPJ/CPF, curtida única e hardening (`002-seguranca-multitenant-rbac`). | 🟢 Resolvido |
+| **P11 / DT-05** | 🟡 Defeitos | Imports faltantes, guardas de máquina de estados, 35+ eventos sem paginação, Rules of Hooks, verificador RFC 8785, Nginx e `queryFn` (`003-correcao-defeitos-p11-dt05`). | 🟢 Resolvido |
+| **P13–P19** | 🟡 Evolução | Extrato PDF + `codigo_verificacao` (`004`), tokens/forense N1/terminais (`005`), estorno/imutabilidade/atomicidade de saldo (`006`), governança de notificações/XSS/CC-only (`007`), hardening schedule (`008`), backfill/SVG/magic bytes (`009`) e hardening core/frontend (`010`). | 🟢 Resolvido |

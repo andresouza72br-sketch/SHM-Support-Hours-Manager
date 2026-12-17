@@ -28,7 +28,7 @@ from apps.clientes.serializers import (
 )
 from apps.accounts.models import User, UserRole, PasswordlessLoginToken
 from apps.clientes.email_service import ClienteUsuarioEmailService
-from apps.core.permissions import IsEmpresaAdmin, IsEmpresaUser, IsClienteGerente
+from apps.core.permissions import IsEmpresaAdmin, IsEmpresaUser, IsClienteGerente, is_empresa_admin
 from apps.core.utils import get_client_ip, get_client_user_agent
 from apps.notificacoes.models import Notification
 
@@ -38,7 +38,15 @@ class ClienteViewSet(viewsets.ModelViewSet):
     parser_classes = [MultiPartParser, FormParser, JSONParser]
     
     def get_permissions(self):
-        if self.action in ("create", "update", "partial_update", "destroy", "excluir", "reenviar_aprovacao"):
+        if self.action in (
+            "create",
+            "update",
+            "partial_update",
+            "destroy",
+            "excluir",
+            "reenviar_aprovacao",
+            "sincronizar_drive",
+        ):
             return [IsEmpresaAdmin()]
         return [permissions.IsAuthenticated()]
 
@@ -51,7 +59,7 @@ class ClienteViewSet(viewsets.ModelViewSet):
         cliente = self.get_object()
         return self._executar_exclusao_cliente(request, cliente)
 
-    @action(detail=True, methods=["post"], url_path="sincronizar_drive")
+    @action(detail=True, methods=["post"], permission_classes=[IsEmpresaAdmin], url_path="sincronizar_drive")
     def sincronizar_drive(self, request, pk=None):
         cliente = self.get_object()
         from apps.core.storage import GoogleDriveStorageService
@@ -224,7 +232,7 @@ class ClienteViewSet(viewsets.ModelViewSet):
         data_expira = aceite_link.data_expiracao.strftime("%d/%m/%Y às %H:%M")
         return Response({
             "detail": f"Magic link de aprovação e validação de e-mail (validade de 7 dias até {data_expira}) enviado com sucesso para '{cliente.email_contato}'!",
-            "token": str(aceite_link.token),
+            "token": str(aceite_link.token) if settings.DEBUG else None,
             "expira_em": aceite_link.data_expiracao.isoformat(),
             "email_enviado": email_enviado,
         })
@@ -232,7 +240,7 @@ class ClienteViewSet(viewsets.ModelViewSet):
 
     def _check_cliente_gerente_access(self, request, cliente: Cliente):
         """Verifica se o usuário é Administrador da Empresa ou Gerente do próprio cliente."""
-        if request.user.is_empresa or request.user.is_superuser:
+        if is_empresa_admin(request.user):
             return True
         if request.user.role == UserRole.CLIENTE_GERENTE and request.user.cliente_id == cliente.id:
             return True
@@ -396,6 +404,9 @@ class ClienteViewSet(viewsets.ModelViewSet):
         })
 
 
+from apps.core.throttling import MagicLinkRateThrottle
+
+
 class AceiteClienteView(APIView):
     """
     Endpoint público para consulta, revisão e formalização de aprovação de cadastro
@@ -403,6 +414,7 @@ class AceiteClienteView(APIView):
     """
     authentication_classes = []
     permission_classes = [permissions.AllowAny]
+    throttle_classes = [MagicLinkRateThrottle]
 
     def get(self, request, token):
         link = ClienteAceiteLink.objects.select_related("cliente").filter(token=token).first()

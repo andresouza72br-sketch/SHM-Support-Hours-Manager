@@ -1,5 +1,6 @@
 import os
 import time
+from datetime import timedelta
 from django.http import FileResponse, Http404
 from django.utils import timezone
 from rest_framework import viewsets, permissions, status
@@ -22,13 +23,14 @@ from apps.contratos.serializers import (
     ContratoSerializer,
     ContratoDocumentoSerializer,
     ContratoAuditLogSerializer,
+    ContratoEmailNotificacaoSerializer,
     ForensicAuditLogSerializer,
     AuditDailySealSerializer,
 )
 from apps.contratos.services import ContratoService, ContratoDocumentoService
 from apps.contratos.forensic_service import ForensicAuditService
 from apps.accounts.models import UserRole
-from apps.core.permissions import IsEmpresaAdmin, IsEmpresaUser, IsClienteGerente
+from apps.core.permissions import IsEmpresaAdmin, IsEmpresaUser, IsClienteGerente, is_empresa_admin
 from apps.core.utils import get_client_ip, get_client_user_agent, calcular_hash_sha256
 
 def _is_gerente_do_contrato(user, contrato) -> bool:
@@ -68,24 +70,35 @@ class ContratoViewSet(viewsets.ModelViewSet):
         return contrato
 
     def perform_update(self, serializer):
+        from django.db import transaction
+        from apps.contratos.forensic_service import ForensicAuditService
+        from apps.contratos.models import NivelRelevanciaAudit
+
         contrato_antigo = self.get_object()
         if contrato_antigo.status in [StatusContrato.CONCLUIDO, StatusContrato.CANCELADO]:
             raise ValidationError(
                 {"detail": f"Contratos com status '{contrato_antigo.get_status_display()}' estão encerrados e não permitem edição cadastral para preservar a integridade histórica e jurídica."}
             )
-        contrato = serializer.save()
 
-        # Log audit of modifications
         ip = get_client_ip(self.request)
         ua = get_client_user_agent(self.request)
-        ContratoAuditLog.objects.create(
-            contrato=contrato,
-            tipo_evento=TipoEventoContratoAudit.ALTERACAO,
-            descricao=f"Dados cadastrais do contrato {contrato.numero} alterados por {self.request.user.get_full_name() or self.request.user.username} ({self.request.user.get_role_display()}).",
-            usuario=self.request.user,
-            ip_origem=ip,
-            user_agent=ua,
-        )
+        with transaction.atomic():
+            contrato = serializer.save()
+            ForensicAuditService.registrar_evento(
+                tipo_evento=TipoEventoContratoAudit.ALTERACAO,
+                nivel_relevancia=NivelRelevanciaAudit.N1,
+                contrato=contrato,
+                descricao=f"Dados cadastrais do contrato {contrato.numero} alterados por {self.request.user.get_full_name() or self.request.user.username} ({self.request.user.get_role_display()}).",
+                justificativa=f"Alteração cadastral do contrato {contrato.numero}",
+                usuario=self.request.user,
+                dados_payload={
+                    "contrato_id": contrato.id,
+                    "numero": contrato.numero,
+                    "campos_atualizados": sorted(list(serializer.validated_data.keys())),
+                },
+                ip_origem=ip,
+                user_agent=ua,
+            )
 
     def destroy(self, request, *args, **kwargs):
         raise ValidationError(
@@ -103,32 +116,45 @@ class ContratoViewSet(viewsets.ModelViewSet):
 
     @action(detail=True, methods=["post"], permission_classes=[IsEmpresaAdmin])
     def cancelar(self, request, pk=None):
+        from django.db import transaction
+        from apps.contratos.forensic_service import ForensicAuditService
+        from apps.contratos.models import NivelRelevanciaAudit
+
         contrato = self.get_object()
         justificativa = (request.data.get("justificativa") or "").strip()
 
         if not justificativa or len(justificativa) < 5:
             raise ValidationError({"justificativa": "A justificativa de cancelamento é obrigatória e deve conter pelo menos 5 caracteres."})
 
-        if contrato.status == StatusContrato.CANCELADO:
-            return Response({"detail": "Este contrato já se encontra cancelado."}, status=status.HTTP_400_BAD_REQUEST)
-
-        contrato.status = StatusContrato.CANCELADO
-        contrato.justificativa_cancelamento = justificativa
-        contrato.cancelado_por = request.user
-        contrato.cancelado_em = timezone.now()
-        contrato.save(update_fields=["status", "justificativa_cancelamento", "cancelado_por", "cancelado_em", "atualizado_em"])
+        ContratoService.validar_encerramento(contrato, StatusContrato.CANCELADO)
 
         ip = get_client_ip(request)
         ua = get_client_user_agent(request)
-        ContratoAuditLog.objects.create(
-            contrato=contrato,
-            tipo_evento=TipoEventoContratoAudit.CANCELAMENTO,
-            descricao=f"Contrato {contrato.numero} cancelado por {request.user.get_full_name() or request.user.username}.",
-            justificativa=justificativa,
-            usuario=request.user,
-            ip_origem=ip,
-            user_agent=ua,
-        )
+        just_n1 = justificativa if len(justificativa) >= 10 else f"Cancelamento: {justificativa}"
+
+        with transaction.atomic():
+            contrato.status = StatusContrato.CANCELADO
+            contrato.justificativa_cancelamento = justificativa
+            contrato.cancelado_por = request.user
+            contrato.cancelado_em = timezone.now()
+            contrato.save(update_fields=["status", "justificativa_cancelamento", "cancelado_por", "cancelado_em", "atualizado_em"])
+
+            ForensicAuditService.registrar_evento(
+                tipo_evento=TipoEventoContratoAudit.CANCELAMENTO,
+                nivel_relevancia=NivelRelevanciaAudit.N1,
+                contrato=contrato,
+                descricao=f"Contrato {contrato.numero} cancelado por {request.user.get_full_name() or request.user.username}.",
+                justificativa=just_n1,
+                usuario=request.user,
+                dados_payload={
+                    "contrato_id": contrato.id,
+                    "numero": contrato.numero,
+                    "status": contrato.status,
+                    "justificativa": justificativa,
+                },
+                ip_origem=ip,
+                user_agent=ua,
+            )
 
         serializer = self.get_serializer(contrato)
         return Response({
@@ -138,26 +164,36 @@ class ContratoViewSet(viewsets.ModelViewSet):
 
     @action(detail=True, methods=["post"], permission_classes=[IsEmpresaAdmin])
     def concluir(self, request, pk=None):
+        from django.db import transaction
+        from apps.contratos.forensic_service import ForensicAuditService
+        from apps.contratos.models import NivelRelevanciaAudit
+
         contrato = self.get_object()
-
-        if contrato.status == StatusContrato.CONCLUIDO:
-            return Response({"detail": "Este contrato já se encontra concluído."}, status=status.HTTP_400_BAD_REQUEST)
-
-        contrato.status = StatusContrato.CONCLUIDO
-        contrato.concluido_por = request.user
-        contrato.concluido_em = timezone.now()
-        contrato.save(update_fields=["status", "concluido_por", "concluido_em", "atualizado_em"])
+        ContratoService.validar_encerramento(contrato, StatusContrato.CONCLUIDO)
 
         ip = get_client_ip(request)
         ua = get_client_user_agent(request)
-        ContratoAuditLog.objects.create(
-            contrato=contrato,
-            tipo_evento=TipoEventoContratoAudit.CONCLUSAO,
-            descricao=f"Contrato {contrato.numero} marcado como Concluído por {request.user.get_full_name() or request.user.username}.",
-            usuario=request.user,
-            ip_origem=ip,
-            user_agent=ua,
-        )
+        with transaction.atomic():
+            contrato.status = StatusContrato.CONCLUIDO
+            contrato.concluido_por = request.user
+            contrato.concluido_em = timezone.now()
+            contrato.save(update_fields=["status", "concluido_por", "concluido_em", "atualizado_em"])
+
+            ForensicAuditService.registrar_evento(
+                tipo_evento=TipoEventoContratoAudit.CONCLUSAO,
+                nivel_relevancia=NivelRelevanciaAudit.N1,
+                contrato=contrato,
+                descricao=f"Contrato {contrato.numero} marcado como Concluído por {request.user.get_full_name() or request.user.username}.",
+                justificativa=f"Conclusão formal do contrato {contrato.numero}",
+                usuario=request.user,
+                dados_payload={
+                    "contrato_id": contrato.id,
+                    "numero": contrato.numero,
+                    "status": contrato.status,
+                },
+                ip_origem=ip,
+                user_agent=ua,
+            )
 
         serializer = self.get_serializer(contrato)
         return Response({
@@ -221,8 +257,8 @@ class ContratoViewSet(viewsets.ModelViewSet):
     def download_documento(self, request, pk=None, doc_id=None):
         contrato = self.get_object()
 
-        # Empresa sempre pode; cliente só se for o gerente cadastrado no contrato
-        if not request.user.is_empresa:
+        # Empresa Admin sempre pode; cliente só se for o gerente cadastrado no contrato
+        if not is_empresa_admin(request.user):
             if not _is_gerente_do_contrato(request.user, contrato):
                 raise PermissionDenied(
                     "Somente o Gerente responsável cadastrado neste contrato pode baixar documentos."
@@ -258,8 +294,8 @@ class ContratoViewSet(viewsets.ModelViewSet):
     def verificar_documento(self, request, pk=None, doc_id=None):
         contrato = self.get_object()
 
-        # Permissão: Empresa OU Gerente cadastrado no contrato
-        if not request.user.is_empresa:
+        # Permissão: Empresa Admin OU Gerente cadastrado no contrato
+        if not is_empresa_admin(request.user):
             if not _is_gerente_do_contrato(request.user, contrato):
                 raise PermissionDenied(
                     "Somente a Empresa ou o Gerente responsável cadastrado neste contrato podem verificar a integridade de documentos."
@@ -277,7 +313,7 @@ class ContratoViewSet(viewsets.ModelViewSet):
         contrato = self.get_object()
 
         # Permissão: Empresa Admin OU Gerente cadastrado no contrato (gestor_email)
-        if not (request.user.is_empresa or _is_gerente_do_contrato(request.user, contrato)):
+        if not (is_empresa_admin(request.user) or _is_gerente_do_contrato(request.user, contrato)):
             raise PermissionDenied(
                 "Apenas o Administrador da Empresa ou o Gerente responsável cadastrado neste contrato podem gerenciar e-mails de notificação."
             )
@@ -328,7 +364,7 @@ class ContratoViewSet(viewsets.ModelViewSet):
         contrato = self.get_object()
 
         # Permissão: Empresa Admin OU Gerente cadastrado no contrato (gestor_email)
-        if not (request.user.is_empresa or _is_gerente_do_contrato(request.user, contrato)):
+        if not (is_empresa_admin(request.user) or _is_gerente_do_contrato(request.user, contrato)):
             raise PermissionDenied("Sem permissão para reenviar convites de e-mail deste contrato.")
 
         email_alvo = request.data.get("email")
@@ -368,7 +404,6 @@ class ContratoViewSet(viewsets.ModelViewSet):
         contrato = self.get_object()
 
         from apps.contratos.models import AceiteLink
-        from datetime import timedelta
 
         # Obter link existente não expirado ou criar novo/renovar
         link = contrato.aceite_links.filter(usado=False, data_expiracao__gt=timezone.now()).order_by("-criado_em").first()
@@ -384,18 +419,21 @@ class ContratoViewSet(viewsets.ModelViewSet):
         if not sucesso:
             raise ValidationError({"detail": "Não foi possível enviar o e-mail de aceite. Verifique se o e-mail do gestor ou do cliente está devidamente preenchido."})
 
-        return Response({
+        from django.conf import settings
+        payload = {
             "detail": f"E-mail de solicitação de aceite e início dos trabalhos reenviado com sucesso para o responsável pelo contrato {contrato.numero}!",
-            "token": str(link.token),
             "expira_em": link.data_expiracao.isoformat(),
-        })
+        }
+        if getattr(settings, "DEBUG", False) and is_empresa_admin(request.user):
+            payload["token"] = str(link.token)
+        return Response(payload)
 
     @action(detail=True, methods=["post"], url_path="auditar_relatorio")
     def auditar_relatorio(self, request, pk=None):
         contrato = self.get_object()
 
-        # Empresa sempre pode; cliente só se for o gerente cadastrado no contrato
-        if not request.user.is_empresa:
+        # Empresa Admin sempre pode; cliente só se for o gerente cadastrado no contrato
+        if not is_empresa_admin(request.user):
             if not _is_gerente_do_contrato(request.user, contrato):
                 raise PermissionDenied(
                     "Somente o Gerente responsável cadastrado neste contrato pode emitir o relatório."
@@ -430,7 +468,7 @@ class ContratoViewSet(viewsets.ModelViewSet):
 
         contrato = self.get_object()
 
-        if not request.user.is_empresa and not _is_gerente_do_contrato(request.user, contrato):
+        if not is_empresa_admin(request.user) and not _is_gerente_do_contrato(request.user, contrato):
             raise PermissionDenied(
                 "Somente o Gerente responsável cadastrado neste contrato ou administradores podem emitir o relatório oficial."
             )
@@ -452,6 +490,7 @@ class ContratoViewSet(viewsets.ModelViewSet):
         response = HttpResponse(pdf_bytes, content_type="application/pdf")
         response["Content-Disposition"] = f'attachment; filename="{nome_arquivo}"'
         response["X-SHA256-Checksum"] = extrato_reg.hash_sha256 if extrato_reg else ""
+        response["X-Verification-Code"] = extrato_reg.codigo_verificacao if extrato_reg else ""
         return response
 
     @action(detail=True, methods=["get"], url_path="destinatarios_extrato")
@@ -460,7 +499,7 @@ class ContratoViewSet(viewsets.ModelViewSet):
 
         contrato = self.get_object()
 
-        if not request.user.is_empresa and not _is_gerente_do_contrato(request.user, contrato):
+        if not is_empresa_admin(request.user) and not _is_gerente_do_contrato(request.user, contrato):
             raise PermissionDenied(
                 "Somente o Gerente responsável cadastrado neste contrato ou administradores podem consultar destinatários."
             )
@@ -476,7 +515,7 @@ class ContratoViewSet(viewsets.ModelViewSet):
 
         contrato = self.get_object()
 
-        if not request.user.is_empresa and not _is_gerente_do_contrato(request.user, contrato):
+        if not is_empresa_admin(request.user) and not _is_gerente_do_contrato(request.user, contrato):
             raise PermissionDenied(
                 "Somente o Gerente responsável cadastrado neste contrato ou administradores podem despachar o extrato oficial."
             )
@@ -567,9 +606,13 @@ class ContratoViewSet(viewsets.ModelViewSet):
             "demandas_em_andamento": extrato_dados.get("demandas_em_andamento", {}),
         })
 
+from apps.core.throttling import MagicLinkRateThrottle
+
+
 class AceiteContratoView(APIView):
     authentication_classes = []
     permission_classes = [permissions.AllowAny]
+    throttle_classes = [MagicLinkRateThrottle]
 
     def get(self, request, token):
         from django.utils import timezone
@@ -626,6 +669,7 @@ class ConfirmarEmailNotificacaoView(APIView):
     """
     authentication_classes = []
     permission_classes = [permissions.AllowAny]
+    throttle_classes = [MagicLinkRateThrottle]
 
     def get(self, request, token):
         from apps.contratos.models import ContratoEmailNotificacao
@@ -690,6 +734,7 @@ class RecusarEmailNotificacaoView(APIView):
     """
     authentication_classes = []
     permission_classes = [permissions.AllowAny]
+    throttle_classes = [MagicLinkRateThrottle]
 
     def post(self, request, token):
         from apps.contratos.email_service import ContratoEmailNotificacaoService

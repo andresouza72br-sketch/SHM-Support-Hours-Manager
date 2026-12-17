@@ -24,7 +24,7 @@ urlpatterns = [
     path("api/v1/status/", status_view, name="api_status"),
 
     # Django Admin
-    path("admin/", admin.site.urls),
+    path("django-admin/", admin.site.urls),
     
     # OpenAPI Schema & Swagger UI
     path("api/schema/", SpectacularAPIView.as_view(), name="schema"),

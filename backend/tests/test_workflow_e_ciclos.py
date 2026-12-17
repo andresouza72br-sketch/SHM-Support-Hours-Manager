@@ -231,7 +231,7 @@ class TestWorkflowCiclosESaldo:
         ciclo.refresh_from_db()
         assert ciclo.horas_realizadas == Decimal("13.50")
 
-        CicloService.solicitar_aceite(ciclo)
+        CicloService.solicitar_aceite(ciclo, justificativa_excedente="Justificativa técnica do excedente")
 
         with pytest.raises(ValidationError) as excinfo:
             CicloService.aceitar_ciclo(ciclo, self.gerente_cliente)
@@ -271,7 +271,7 @@ class TestWorkflowCiclosESaldo:
         ciclo.refresh_from_db()
         assert ciclo.horas_realizadas == Decimal("14.00")
 
-        CicloService.solicitar_aceite(ciclo)
+        CicloService.solicitar_aceite(ciclo, justificativa_excedente="Justificativa técnica do excedente")
         
         saldo_antes = self.contrato.saldo
         justificativa_texto = "Aprovado excedente devido à integração com API externa adicional"
@@ -482,3 +482,135 @@ class TestWorkflowCiclosESaldo:
         ultimo_email = mail.outbox[-1]
         assert "fiscal@cliente.com" in ultimo_email.cc
         assert "diretoria@cliente.com" in ultimo_email.cc
+
+    def test_trava_30_porcento_em_solicitar_aceite_bloqueia_e_aceita_com_justificativa(self):
+        """GAP-C01: solicitar_aceite exige justificativa_excedente acima de +30% e grava auditoria N1."""
+        from rest_framework.test import APIClient
+        from apps.contratos.models import ForensicAuditLog, NivelRelevanciaAudit
+
+        pedido = Pedido.objects.create(
+            protocolo="OS2026089008",
+            cliente=self.cliente,
+            contrato=self.contrato,
+            assunto="Teste Trava 30% Solicitar Aceite",
+            descricao="Demanda com estouro de horas",
+            criado_por=self.gerente_cliente,
+        )
+        ciclo = CicloService.criar_ciclo(
+            pedido_id=pedido.id,
+            tipo=TipoCiclo.EVOLUTIVA,
+            contexto="Implementação complexa",
+            operador=self.tecnico,
+            horas_estimadas=Decimal("10.00"),
+        )
+        CicloService.apresentar_orcamento(ciclo, Decimal("10.00"), usuario=self.tecnico)
+        CicloService.aprovar_orcamento(ciclo, self.gerente_cliente)
+        CicloService.iniciar_execucao(ciclo, usuario=self.tecnico)
+        ciclo.horas_realizadas = Decimal("13.50")
+        ciclo.save(update_fields=["horas_realizadas"])
+
+        api = APIClient()
+        api.force_authenticate(user=self.tecnico)
+
+        # Sem justificativa -> bloqueado com HTTP 400
+        resp_bloqueado = api.post(f"/api/v1/ciclos/{ciclo.id}/solicitar_aceite/", {}, format="json")
+        assert resp_bloqueado.status_code == 400
+        ciclo.refresh_from_db()
+        assert ciclo.status == StatusCiclo.EM_EXECUCAO
+
+        # Com justificativa válida -> HTTP 200 + justificativa persistida + ForensicAuditLog N1
+        resp_ok = api.post(
+            f"/api/v1/ciclos/{ciclo.id}/solicitar_aceite/",
+            {"justificativa_excedente": "Escopo emergencial autorizado pelo cliente."},
+            format="json",
+        )
+        assert resp_ok.status_code == 200
+        ciclo.refresh_from_db()
+        assert ciclo.status == StatusCiclo.AGUARDANDO_ACEITE
+        assert ciclo.justificativa_excedente == "Escopo emergencial autorizado pelo cliente."
+        assert ForensicAuditLog.objects.filter(
+            tipo_evento="CICLO_SOLICITACAO_ACEITE_EXCECAO_TOLERANCIA",
+            nivel_relevancia=NivelRelevanciaAudit.N1,
+        ).exists()
+
+    def test_cancelar_ciclo_e_recalculo_pedido_cancelado_e_bloqueio_delete_aceito(self):
+        """GAP-M01: cancelar_ciclo formal + recálculo para StatusPedido.CANCELADO + bloqueio DELETE em aceito."""
+        from rest_framework.test import APIClient
+        from apps.pedidos.models import StatusPedido
+
+        pedido = Pedido.objects.create(
+            protocolo="OS2026089009",
+            cliente=self.cliente,
+            contrato=self.contrato,
+            assunto="Teste Cancelamento Ciclo",
+            descricao="Todos os ciclos cancelados",
+            criado_por=self.gerente_cliente,
+        )
+        ciclo = CicloService.criar_ciclo(
+            pedido_id=pedido.id,
+            tipo=TipoCiclo.CORRETIVA,
+            contexto="Ciclo a cancelar",
+            operador=self.tecnico,
+            horas_estimadas=Decimal("5.00"),
+        )
+
+        api = APIClient()
+        api.force_authenticate(user=self.tecnico)
+
+        # Sem justificativa -> 400
+        resp_sem_just = api.post(f"/api/v1/ciclos/{ciclo.id}/cancelar/", {}, format="json")
+        assert resp_sem_just.status_code == 400
+
+        # Com justificativa -> 200 e pedido vira CANCELADO
+        resp_cancel = api.post(
+            f"/api/v1/ciclos/{ciclo.id}/cancelar/",
+            {"justificativa": "Cliente desistiu da demanda."},
+            format="json",
+        )
+        assert resp_cancel.status_code == 200
+        ciclo.refresh_from_db()
+        pedido.refresh_from_db()
+        assert ciclo.status == StatusCiclo.CANCELADO
+        assert pedido.status == StatusPedido.CANCELADO
+
+        from apps.contratos.models import ForensicAuditLog
+        assert ForensicAuditLog.objects.filter(tipo_evento="CICLO_CANCELADO").exists()
+        assert ForensicAuditLog.objects.filter(tipo_evento="PEDIDO_CANCELADO_AUTOMATICAMENTE").exists()
+
+        # Excluir um ciclo em status orcado deve registrar CICLO_EXCLUIDO na trilha forense
+        ciclo_para_excluir = CicloService.criar_ciclo(
+            pedido_id=pedido.id,
+            tipo=TipoCiclo.CORRETIVA,
+            contexto="Ciclo a excluir",
+            operador=self.tecnico,
+            horas_estimadas=Decimal("1.00"),
+        )
+        resp_del_ok = api.delete(f"/api/v1/ciclos/{ciclo_para_excluir.id}/")
+        assert resp_del_ok.status_code == 204
+        assert ForensicAuditLog.objects.filter(tipo_evento="CICLO_EXCLUIDO").exists()
+
+        # Ciclo aceito não pode ser cancelado nem excluído via DELETE
+        ciclo_aceito = CicloService.criar_ciclo(
+            pedido_id=pedido.id,
+            tipo=TipoCiclo.ANALISE,
+            contexto="Ciclo aceito",
+            operador=self.tecnico,
+            horas_estimadas=Decimal("2.00"),
+        )
+        CicloService.apresentar_orcamento(ciclo_aceito, Decimal("2.00"), usuario=self.tecnico)
+        CicloService.aprovar_orcamento(ciclo_aceito, usuario=self.gerente_cliente)
+        CicloService.iniciar_execucao(ciclo_aceito, usuario=self.tecnico)
+        ciclo_aceito.horas_realizadas = Decimal("2.00")
+        ciclo_aceito.save(update_fields=["horas_realizadas"])
+        CicloService.solicitar_aceite(ciclo_aceito, usuario=self.tecnico)
+        CicloService.aceitar_ciclo(ciclo_aceito, usuario=self.gerente_cliente)
+
+        resp_cancel_aceito = api.post(
+            f"/api/v1/ciclos/{ciclo_aceito.id}/cancelar/",
+            {"justificativa": "Tentativa inválida"},
+            format="json",
+        )
+        assert resp_cancel_aceito.status_code == 400
+
+        resp_delete_aceito = api.delete(f"/api/v1/ciclos/{ciclo_aceito.id}/")
+        assert resp_delete_aceito.status_code == 400

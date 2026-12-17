@@ -47,6 +47,8 @@ class CicloService:
     @staticmethod
     @transaction.atomic
     def apresentar_orcamento(ciclo: Ciclo, horas_estimadas: Decimal, usuario=None) -> Ciclo:
+        if ciclo.status != StatusCiclo.ORCADO:
+            raise ValidationError("Apenas ciclos com status 'Orçado' podem ter orçamento apresentado.")
         if horas_estimadas <= 0:
             raise ValidationError("Horas estimadas deve ser maior que zero.")
         ciclo.horas_estimadas = horas_estimadas
@@ -80,6 +82,8 @@ class CicloService:
         user_agent: str = None,
         metodo: str = "APP",
     ) -> Ciclo:
+        if ciclo.status != StatusCiclo.AGUARDANDO_APROVACAO:
+            raise ValidationError("Apenas ciclos com status 'Aguardando Aprovação' podem ser aprovados.")
         ciclo.status = StatusCiclo.APROVADO
         ciclo.aprovado_em = timezone.now()
         ciclo.aprovado_por = usuario if (hasattr(usuario, "is_authenticated") and usuario.is_authenticated) else None
@@ -112,6 +116,8 @@ class CicloService:
     @staticmethod
     @transaction.atomic
     def rejeitar_orcamento(ciclo: Ciclo, justificativa: str, usuario=None, ip_origem: str = None, user_agent: str = None) -> Ciclo:
+        if ciclo.status != StatusCiclo.AGUARDANDO_APROVACAO:
+            raise ValidationError("Apenas ciclos com status 'Aguardando Aprovação' podem ser rejeitados.")
         if not justificativa.strip():
             raise ValidationError("Justificativa é obrigatória para rejeitar orçamento.")
         ciclo.status = StatusCiclo.ORCADO
@@ -136,6 +142,8 @@ class CicloService:
     @staticmethod
     @transaction.atomic
     def iniciar_execucao(ciclo: Ciclo, usuario=None) -> Ciclo:
+        if ciclo.status != StatusCiclo.APROVADO:
+            raise ValidationError("Apenas ciclos com status 'Aprovado' podem iniciar execução.")
         ciclo.status = StatusCiclo.EM_EXECUCAO
         ciclo.save(update_fields=["status", "atualizado_em"])
         PedidoService.sincronizar_status_pedido(ciclo.pedido)
@@ -149,9 +157,69 @@ class CicloService:
 
     @staticmethod
     @transaction.atomic
-    def solicitar_aceite(ciclo: Ciclo, usuario=None) -> Ciclo:
+    def solicitar_aceite(
+        ciclo: Ciclo,
+        usuario=None,
+        ip_origem: str = None,
+        user_agent: str = None,
+        justificativa_excedente: str = "",
+    ) -> Ciclo:
+        if ciclo.status != StatusCiclo.EM_EXECUCAO:
+            raise ValidationError("Apenas ciclos 'Em Execução' podem solicitar aceite.")
+        excesso_tolerancia, limite_tolerancia = CicloService.validar_tolerancia_horas(
+            horas_estimadas=ciclo.horas_estimadas,
+            horas_realizadas=ciclo.horas_realizadas,
+            justificativa=justificativa_excedente,
+        )
+
         ciclo.status = StatusCiclo.AGUARDANDO_ACEITE
-        ciclo.save(update_fields=["status", "atualizado_em"])
+        update_fields = ["status", "atualizado_em"]
+        if excesso_tolerancia:
+            ciclo.justificativa_excedente = justificativa_excedente.strip()
+            update_fields.append("justificativa_excedente")
+        ciclo.save(update_fields=update_fields)
+
+        if excesso_tolerancia and ciclo.pedido and ciclo.pedido.contrato:
+            from apps.contratos.models import ContratoAuditLog, TipoEventoContratoAudit
+            autor_audit = usuario if (usuario and getattr(usuario, "is_authenticated", False)) else None
+            ContratoAuditLog.objects.create(
+                contrato=ciclo.pedido.contrato,
+                tipo_evento=TipoEventoContratoAudit.ACEITE,
+                descricao=(
+                    f"Solicitação de aceite de exceção registrada para o Ciclo #{ciclo.id} com horas realizadas ({ciclo.horas_realizadas}h) "
+                    f"acima da tolerância de +30% ({limite_tolerancia:.2f}h sobre {ciclo.horas_estimadas}h orçadas)."
+                ),
+                justificativa=f"Justificativa técnica do excedente: '{justificativa_excedente.strip()}'",
+                usuario=autor_audit,
+                ip_origem=ip_origem,
+                user_agent=user_agent,
+            )
+            try:
+                from apps.contratos.forensic_service import ForensicAuditService
+                from apps.contratos.models import NivelRelevanciaAudit
+                ForensicAuditService.registrar_evento(
+                    tipo_evento="CICLO_SOLICITACAO_ACEITE_EXCECAO_TOLERANCIA",
+                    descricao=(
+                        f"Solicitação de aceite de exceção registrada para o Ciclo #{ciclo.id} com horas realizadas "
+                        f"({ciclo.horas_realizadas}h) acima da tolerância de +30% ({limite_tolerancia:.2f}h sobre {ciclo.horas_estimadas}h orçadas)."
+                    ),
+                    nivel_relevancia=NivelRelevanciaAudit.N1,
+                    contrato=ciclo.pedido.contrato,
+                    usuario=autor_audit,
+                    justificativa=justificativa_excedente.strip(),
+                    dados_payload={
+                        "ciclo_id": ciclo.id,
+                        "pedido_id": ciclo.pedido.id,
+                        "horas_estimadas": ciclo.horas_estimadas,
+                        "horas_realizadas": ciclo.horas_realizadas,
+                        "limite_tolerancia": limite_tolerancia,
+                    },
+                    ip_origem=ip_origem,
+                    user_agent=user_agent,
+                )
+            except Exception as f_err:
+                logger.warning("Falha ao registrar auditoria forense na solicitação de aceite do ciclo %s: %s", ciclo.id, f_err)
+
         PedidoService.sincronizar_status_pedido(ciclo.pedido)
 
         # Gera token de aceite final de ciclo válido por 7 dias
@@ -168,6 +236,52 @@ class CicloService:
             )
         except Exception as e:
             logger.warning("Falha ao disparar notificação de 'aceite_solicitado' para Ciclo #%s: %s", ciclo.id, e, exc_info=True)
+        return ciclo
+
+    @staticmethod
+    @transaction.atomic
+    def cancelar_ciclo(
+        ciclo: Ciclo,
+        justificativa: str,
+        usuario=None,
+        ip_origem: str = None,
+        user_agent: str = None,
+    ) -> Ciclo:
+        if ciclo.status == StatusCiclo.ACEITO:
+            raise ValidationError("Não é possível cancelar um ciclo que já foi aceito e debitado no saldo.")
+        if ciclo.status == StatusCiclo.CANCELADO:
+            raise ValidationError("Este ciclo já está cancelado.")
+        if not justificativa or not justificativa.strip():
+            raise ValidationError("É obrigatório informar uma justificativa para cancelar o ciclo.")
+
+        justificativa_limpa = justificativa.strip()
+        ciclo.status = StatusCiclo.CANCELADO
+        ciclo.save(update_fields=["status", "atualizado_em"])
+
+        if ciclo.pedido and ciclo.pedido.contrato:
+            autor_audit = usuario if (usuario and getattr(usuario, "is_authenticated", False)) else None
+            try:
+                from apps.contratos.forensic_service import ForensicAuditService
+                from apps.contratos.models import NivelRelevanciaAudit
+                ForensicAuditService.registrar_evento(
+                    tipo_evento="CICLO_CANCELADO",
+                    descricao=f"Ciclo #{ciclo.id} cancelado manualmente no Pedido {ciclo.pedido.protocolo}.",
+                    nivel_relevancia=NivelRelevanciaAudit.N2,
+                    contrato=ciclo.pedido.contrato,
+                    usuario=autor_audit,
+                    justificativa=justificativa_limpa,
+                    dados_payload={
+                        "ciclo_id": ciclo.id,
+                        "pedido_id": ciclo.pedido.id,
+                        "protocolo": ciclo.pedido.protocolo,
+                    },
+                    ip_origem=ip_origem,
+                    user_agent=user_agent,
+                )
+            except Exception as f_err:
+                logger.warning("Falha ao registrar auditoria forense no cancelamento do ciclo %s: %s", ciclo.id, f_err)
+
+        PedidoService.sincronizar_status_pedido(ciclo.pedido)
         return ciclo
 
     @staticmethod
@@ -245,6 +359,8 @@ class CicloService:
         metodo: str = "APP",
         justificativa_excedente: str = "",
     ) -> Ciclo:
+        if ciclo.status != StatusCiclo.AGUARDANDO_ACEITE:
+            raise ValidationError("Apenas ciclos com status 'Aguardando Aceite' podem ser aceitos.")
         # Validação da regra de tolerância de 30% sobre o orçamento aprovado
         excesso_tolerancia, limite_tolerancia = CicloService.validar_tolerancia_horas(
             horas_estimadas=ciclo.horas_estimadas,
@@ -258,7 +374,7 @@ class CicloService:
         ciclo.aceito_ip = ip_origem
         ciclo.aceito_user_agent = user_agent
         ciclo.aceito_metodo = metodo
-        ciclo.save(update_fields=[
+        update_fields = [
             "status",
             "aceito_em",
             "aceito_por",
@@ -266,7 +382,11 @@ class CicloService:
             "aceito_user_agent",
             "aceito_metodo",
             "atualizado_em",
-        ])
+        ]
+        if excesso_tolerancia and justificativa_excedente and justificativa_excedente.strip():
+            ciclo.justificativa_excedente = justificativa_excedente.strip()
+            update_fields.append("justificativa_excedente")
+        ciclo.save(update_fields=update_fields)
 
         # Auditoria Forense se houve aceite de exceção acima da tolerância de +30%
         if excesso_tolerancia and ciclo.pedido and ciclo.pedido.contrato:
@@ -371,6 +491,8 @@ class CicloService:
     @staticmethod
     @transaction.atomic
     def recusar_aceite(ciclo: Ciclo, justificativa: str, usuario=None, ip_origem: str = None, user_agent: str = None) -> Ciclo:
+        if ciclo.status != StatusCiclo.AGUARDANDO_ACEITE:
+            raise ValidationError("Apenas ciclos com status 'Aguardando Aceite' podem ter o aceite recusado.")
         if not justificativa.strip():
             raise ValidationError("Justificativa é obrigatória para recusar o aceite.")
         ciclo.status = StatusCiclo.EM_EXECUCAO
@@ -565,6 +687,7 @@ class CicloMagicLinkService:
             "tipo_acao": magic_link.tipo_acao,
             "excede_tolerancia": excede_tolerancia,
             "limite_tolerancia": limite_tolerancia,
+            "justificativa_excedente": ciclo.justificativa_excedente,
             "expirado": expirado,
             "expira_em": magic_link.expira_em.isoformat(),
             "usado": magic_link.usado,
@@ -617,14 +740,34 @@ class CicloMagicLinkService:
             )
         )
 
+        ACAO_TO_TIPO_MAGIC_LINK = {
+            "aprovar": TipoAcaoMagicLink.APROVACAO_ORCAMENTO,
+            "aceitar": TipoAcaoMagicLink.ACEITE_CICLO,
+            "avaliar": TipoAcaoMagicLink.AVALIACAO_CICLO,
+        }
+        tipo_esperado = ACAO_TO_TIPO_MAGIC_LINK.get(acao)
+        if tipo_esperado and magic_link.tipo_acao != tipo_esperado:
+            return {
+                "sucesso": False,
+                "status_code": 400,
+                "mensagem": "Ação incompatível com o tipo deste Magic Link.",
+            }
+
         if acao == "aprovar":
-            CicloService.aprovar_orcamento(
-                ciclo=ciclo,
-                usuario=usuario,
-                ip_origem=ip_origem,
-                user_agent=user_agent,
-                metodo="MAGIC_LINK",
-            )
+            try:
+                CicloService.aprovar_orcamento(
+                    ciclo=ciclo,
+                    usuario=usuario,
+                    ip_origem=ip_origem,
+                    user_agent=user_agent,
+                    metodo="MAGIC_LINK",
+                )
+            except ValidationError as e:
+                return {
+                    "sucesso": False,
+                    "status_code": 400,
+                    "mensagem": str(e.message if hasattr(e, "message") else e),
+                }
             msg = f"Orçamento de {float(ciclo.horas_estimadas):.1f}h do Pedido {pedido.protocolo} ({cliente_nome} / Contrato {contrato_num}) aprovado com sucesso via Magic Link."
         elif acao == "aceitar":
             justificativa_excedente = dados.get("justificativa_excedente", "")

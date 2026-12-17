@@ -11,9 +11,18 @@ interface ThemeContextType {
 
 const ThemeContext = createContext<ThemeContextType | undefined>(undefined)
 
-const STORAGE_KEY = 'shm_theme'
+export const THEME_STORAGE_KEY = 'shm_theme'
+const STORAGE_KEY = THEME_STORAGE_KEY
 
-function getInitialTheme(): Theme {
+export function persistExplicitTheme(theme: Theme) {
+  try {
+    localStorage.setItem(STORAGE_KEY, theme)
+  } catch {
+    // ignore storage write errors
+  }
+}
+
+export function getInitialTheme(): Theme {
   try {
     const savedTheme = localStorage.getItem(STORAGE_KEY)
     if (savedTheme === 'light' || savedTheme === 'dark') {
@@ -41,12 +50,6 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
       root.classList.remove('dark')
       root.style.colorScheme = 'light'
     }
-
-    try {
-      localStorage.setItem(STORAGE_KEY, theme)
-    } catch {
-      // ignore storage write errors
-    }
   }, [theme])
 
   // Listen to system preference changes if user hasn't explicitly set a preference
@@ -69,11 +72,16 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
 
   const toggleTheme = () => {
     startTransition(() => {
-      setThemeState((prev) => (prev === 'dark' ? 'light' : 'dark'))
+      setThemeState((prev) => {
+        const next: Theme = prev === 'dark' ? 'light' : 'dark'
+        persistExplicitTheme(next)
+        return next
+      })
     })
   }
 
   const setTheme = (newTheme: Theme) => {
+    persistExplicitTheme(newTheme)
     startTransition(() => {
       setThemeState(newTheme)
     })

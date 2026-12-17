@@ -14,6 +14,7 @@ export interface ConfirmModalProps {
   variant?: ConfirmModalVariant
   icon?: React.ComponentType<{ className?: string }>
   isLoading?: boolean
+  confirmDisabled?: boolean
   badge?: string
   children?: React.ReactNode
 }
@@ -84,6 +85,7 @@ export function ConfirmModal({
   variant = 'primary',
   icon: Icon = AlertTriangle,
   isLoading = false,
+  confirmDisabled = false,
   badge,
   children,
 }: ConfirmModalProps) {
@@ -184,7 +186,7 @@ export function ConfirmModal({
             <button
               type="button"
               onClick={onConfirm}
-              disabled={isLoading}
+              disabled={isLoading || confirmDisabled}
               className={`px-5 py-2.5 rounded-xl text-xs font-black shadow-md transition flex items-center gap-2 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${config.confirmBtnBg}`}
             >
               {isLoading ? (

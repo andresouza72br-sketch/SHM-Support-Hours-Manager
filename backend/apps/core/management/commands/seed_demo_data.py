@@ -1,7 +1,9 @@
+import os
 from decimal import Decimal
 from datetime import date, timedelta
+from django.conf import settings
 from django.core.files.base import ContentFile
-from django.core.management.base import BaseCommand
+from django.core.management.base import BaseCommand, CommandError
 from django.utils import timezone
 from apps.accounts.models import User, UserRole
 from apps.clientes.models import Cliente, TipoCliente, StatusCliente
@@ -25,7 +27,22 @@ from apps.notificacoes.models import Notification, TimelineEvent, TipoEventoTime
 class Command(BaseCommand):
     help = "Popula o banco de dados com dados realistas de demonstração do SHM."
 
+    def add_arguments(self, parser):
+        parser.add_argument(
+            "--allow-production",
+            action="store_true",
+            default=False,
+            help="Permite executar seed_demo_data mesmo quando DEBUG=False (uso explícito e controlado).",
+        )
+
     def handle(self, *args, **options):
+        allow_env = os.getenv("ALLOW_SEED_IN_PRODUCTION", "").lower() in ("true", "1", "yes")
+        if not getattr(settings, "DEBUG", False) and not options.get("allow_production") and not allow_env:
+            raise CommandError(
+                "Execução de seed_demo_data bloqueada quando DEBUG=False. "
+                "Informe --allow-production ou defina ALLOW_SEED_IN_PRODUCTION=true caso deseje prosseguir conscientemente."
+            )
+
         self.stdout.write("Iniciando seed de dados...")
 
         # 1. Usuários da Empresa

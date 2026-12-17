@@ -3,7 +3,7 @@ from datetime import timedelta
 from typing import List, Dict, Any, Optional
 from django.db import transaction
 from django.utils import timezone
-from django.core.mail import send_mail
+from django.core.exceptions import ValidationError, PermissionDenied
 from django.conf import settings
 from apps.schedule.models import (
     Agendamento,
@@ -25,6 +25,14 @@ from apps.contratos.models import NivelRelevanciaAudit
 
 logger = logging.getLogger(__name__)
 
+def _formatar_dt_local(dt, fmt="%d/%m/%Y às %H:%M") -> str:
+    if dt is None:
+        return ""
+    if timezone.is_aware(dt):
+        dt = timezone.localtime(dt)
+    return dt.strftime(fmt)
+
+
 class ScheduleService:
 
     @staticmethod
@@ -38,7 +46,7 @@ class ScheduleService:
         ciclo = agendamento.ciclo
         cliente = agendamento.cliente
         contrato = pedido.contrato if (pedido and pedido.contrato) else None
-        data_formatada = agendamento.data_inicio.strftime("%d/%m/%Y às %H:%M")
+        data_formatada = _formatar_dt_local(agendamento.data_inicio)
         duracao_str = f"{agendamento.duracao_minutos} min"
         tipo_nome = agendamento.get_tipo_display()
         meet_link = agendamento.google_meet_link
@@ -168,9 +176,9 @@ class ScheduleService:
         ciclo = agendamento.ciclo
         cliente = agendamento.cliente
         contrato = pedido.contrato if (pedido and pedido.contrato) else None
-        nova_data_formatada = agendamento.data_inicio.strftime("%d/%m/%Y às %H:%M")
+        nova_data_formatada = _formatar_dt_local(agendamento.data_inicio)
         data_ant_formatada = (
-            data_anterior.strftime("%d/%m/%Y às %H:%M")
+            _formatar_dt_local(data_anterior)
             if hasattr(data_anterior, "strftime")
             else str(data_anterior)
         )
@@ -297,7 +305,7 @@ class ScheduleService:
         ciclo = agendamento.ciclo
         cliente = agendamento.cliente
         contrato = pedido.contrato if (pedido and pedido.contrato) else None
-        data_formatada = agendamento.data_inicio.strftime("%d/%m/%Y às %H:%M")
+        data_formatada = _formatar_dt_local(agendamento.data_inicio)
         tipo_nome = agendamento.get_tipo_display()
         chamado_info = f"\n• Chamado Vinculado: {pedido.protocolo} - {pedido.assunto}" if pedido else ""
         cliente_nome = cliente.nome_fantasia or cliente.razao_social or str(cliente)
@@ -519,7 +527,7 @@ class ScheduleService:
         # 3. Registrar TimelineEvent forense se vinculado a pedido
         if pedido:
             try:
-                data_formatada = data_inicio.strftime("%d/%m/%Y às %H:%M")
+                data_formatada = _formatar_dt_local(data_inicio)
                 TimelineEvent.objects.create(
                     pedido=pedido,
                     ciclo=ciclo,
@@ -614,7 +622,7 @@ class ScheduleService:
 
             if agendamento.pedido:
                 try:
-                    data_formatada = agendamento.data_inicio.strftime("%d/%m/%Y às %H:%M")
+                    data_formatada = _formatar_dt_local(agendamento.data_inicio)
                     TimelineEvent.objects.create(
                         pedido=agendamento.pedido,
                         ciclo=agendamento.ciclo,
@@ -789,7 +797,7 @@ class ScheduleService:
                         Notification(
                             usuario=u,
                             titulo=f"Lembrete de Reunião ({marco_label})",
-                            mensagem=f"A reunião '{agendamento.titulo}' iniciará em {agendamento.data_inicio.strftime('%H:%M')}.{texto_meet}",
+                            mensagem=f"A reunião '{agendamento.titulo}' iniciará em {_formatar_dt_local(agendamento.data_inicio, '%H:%M')}.{texto_meet}",
                             url=url_destino,
                             lida=False,
                         )
@@ -818,7 +826,7 @@ class ScheduleService:
                         f"Olá,\n\n"
                         f"Este é um lembrete automático de compromisso de suporte na plataforma SHM ({marco_label}):\n\n"
                         f"• Título: {agendamento.titulo}\n"
-                        f"• Início Previsto: {agendamento.data_inicio.strftime('%d/%m/%Y às %H:%M')}\n"
+                        f"• Início Previsto: {_formatar_dt_local(agendamento.data_inicio)}\n"
                         f"• Duração: {agendamento.duracao_minutos} minutos\n"
                         f"• Tipo: {agendamento.get_tipo_display()}"
                         f"{chamado_info}"
@@ -843,3 +851,139 @@ class ScheduleService:
                 total_disparados += 1
 
         return total_disparados
+
+    @staticmethod
+    @transaction.atomic
+    def iniciar_agendamento(
+        agendamento: Agendamento,
+        autor=None,
+        ip_origem: Optional[str] = None,
+        user_agent: Optional[str] = None,
+    ) -> Agendamento:
+        if agendamento.status != StatusAgendamento.AGENDADO:
+            raise ValidationError(
+                f"Só é possível iniciar agendamentos em status 'agendado' (status atual: '{agendamento.status}')."
+            )
+
+        agendamento.status = StatusAgendamento.EM_ANDAMENTO
+        agendamento.save(update_fields=["status", "atualizado_em"])
+
+        try:
+            pedido = agendamento.pedido
+            contrato = pedido.contrato if (pedido and pedido.contrato) else None
+            ForensicAuditService.registrar_evento(
+                tipo_evento="SCHEDULE_AGENDAMENTO_INICIADO",
+                descricao=f"Reunião '{agendamento.titulo}' iniciada manualmente.",
+                nivel_relevancia=NivelRelevanciaAudit.N2,
+                contrato=contrato,
+                cliente=agendamento.cliente,
+                usuario=autor,
+                ip_origem=ip_origem,
+                user_agent=user_agent,
+                dados_payload={
+                    "agendamento_id": str(agendamento.id),
+                    "status_novo": agendamento.status,
+                },
+            )
+        except Exception as audit_err:
+            logger.warning("Falha ao registrar auditoria ao iniciar agendamento #%s: %s", agendamento.id, audit_err)
+
+        return agendamento
+
+    @staticmethod
+    @transaction.atomic
+    def concluir_agendamento(
+        agendamento: Agendamento,
+        autor=None,
+        ip_origem: Optional[str] = None,
+        user_agent: Optional[str] = None,
+    ) -> Agendamento:
+        if agendamento.status not in (StatusAgendamento.AGENDADO, StatusAgendamento.EM_ANDAMENTO):
+            raise ValidationError(
+                f"Só é possível concluir agendamentos 'agendado' ou 'em_andamento' (status atual: '{agendamento.status}')."
+            )
+
+        agendamento.status = StatusAgendamento.REALIZADO
+        agendamento.save(update_fields=["status", "atualizado_em"])
+        agendamento.lembretes.filter(status=StatusLembrete.PENDENTE).update(
+            status=StatusLembrete.IGNORADO,
+            atualizado_em=timezone.now(),
+        )
+
+        try:
+            pedido = agendamento.pedido
+            contrato = pedido.contrato if (pedido and pedido.contrato) else None
+            ForensicAuditService.registrar_evento(
+                tipo_evento="SCHEDULE_AGENDAMENTO_REALIZADO",
+                descricao=f"Reunião '{agendamento.titulo}' marcada como realizada.",
+                nivel_relevancia=NivelRelevanciaAudit.N2,
+                contrato=contrato,
+                cliente=agendamento.cliente,
+                usuario=autor,
+                ip_origem=ip_origem,
+                user_agent=user_agent,
+                dados_payload={
+                    "agendamento_id": str(agendamento.id),
+                    "status_novo": agendamento.status,
+                },
+            )
+        except Exception as audit_err:
+            logger.warning("Falha ao registrar auditoria ao concluir agendamento #%s: %s", agendamento.id, audit_err)
+
+        return agendamento
+
+    @staticmethod
+    @transaction.atomic
+    def responder_rsvp(
+        agendamento: Agendamento,
+        usuario,
+        status_presenca: str,
+        ip_origem: Optional[str] = None,
+        user_agent: Optional[str] = None,
+    ) -> Agendamento:
+        if agendamento.status not in (StatusAgendamento.AGENDADO, StatusAgendamento.EM_ANDAMENTO):
+            raise ValidationError(
+                f"Não é possível registrar RSVP para agendamento com status '{agendamento.status}'."
+            )
+
+        if status_presenca not in (StatusPresenca.CONFIRMADO, StatusPresenca.RECUSADO):
+            raise ValidationError(
+                "status_presenca inválido. Valores aceitos: 'confirmado' ou 'recusado'."
+            )
+
+        participante = agendamento.participantes.filter(usuario=usuario).first()
+        if not participante and getattr(usuario, "email", None):
+            participante = agendamento.participantes.filter(email__iexact=usuario.email.strip()).first()
+
+        if not participante:
+            raise PermissionDenied("Você não está listado como participante deste agendamento.")
+
+        participante.status_presenca = status_presenca
+        if participante.usuario_id is None and getattr(usuario, "id", None):
+            participante.usuario = usuario
+            participante.save(update_fields=["status_presenca", "usuario", "atualizado_em"])
+        else:
+            participante.save(update_fields=["status_presenca", "atualizado_em"])
+
+        try:
+            pedido = agendamento.pedido
+            contrato = pedido.contrato if (pedido and pedido.contrato) else None
+            ForensicAuditService.registrar_evento(
+                tipo_evento="SCHEDULE_RSVP_REGISTRADO",
+                descricao=f"Participante '{participante.nome or participante.email}' respondeu '{status_presenca}' na reunião '{agendamento.titulo}'.",
+                nivel_relevancia=NivelRelevanciaAudit.N3,
+                contrato=contrato,
+                cliente=agendamento.cliente,
+                usuario=usuario,
+                ip_origem=ip_origem,
+                user_agent=user_agent,
+                dados_payload={
+                    "agendamento_id": str(agendamento.id),
+                    "participante_id": str(participante.id),
+                    "status_presenca": status_presenca,
+                },
+            )
+        except Exception as audit_err:
+            logger.warning("Falha ao registrar auditoria de RSVP no agendamento #%s: %s", agendamento.id, audit_err)
+
+        return agendamento

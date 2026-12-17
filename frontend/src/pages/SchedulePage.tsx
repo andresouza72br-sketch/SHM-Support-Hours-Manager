@@ -22,10 +22,14 @@ import {
   Edit2,
   Sparkles,
   Link as LinkIcon,
+  Play,
+  Check,
+  XCircle,
 } from 'lucide-react'
 import { AppLayout } from '../components/layout/AppLayout'
 import { ModalAgendamento } from '../components/schedule/ModalAgendamento'
 import { clientService } from '../api/client'
+import { useAuth } from '../contexts/AuthContext'
 import { useToast } from '../contexts/ToastContext'
 import type { Agendamento, StatusAgendamento } from '../types'
 
@@ -48,8 +52,10 @@ const MESES = [
 ]
 
 export function SchedulePage() {
+  const { user } = useAuth()
   const toast = useToast()
   const queryClient = useQueryClient()
+  const isEmpresa = Boolean(user?.is_empresa || user?.role === 'EMPRESA_ADMIN' || user?.role === 'EMPRESA_TECNICO')
   const [searchParams, setSearchParams] = useSearchParams()
 
   const contratoUrl = searchParams.get('contrato') ? Number(searchParams.get('contrato')) : null
@@ -165,6 +171,46 @@ export function SchedulePage() {
         err?.response?.data?.detail ||
         'Não foi possível cancelar o agendamento.'
       toast.error(msg, 'Erro ao Cancelar')
+    },
+  })
+
+  // Mutações GAP-M03: Iniciar, Concluir e RSVP
+  const iniciarMutation = useMutation({
+    mutationFn: (id: number | string) => clientService.schedule.iniciar(id),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['schedule_agendamentos'] })
+      queryClient.invalidateQueries({ queryKey: ['schedule_proxima'] })
+      toast.success('Reunião marcada como Em Andamento.', 'Agenda SHM')
+    },
+    onError: (err: any) => {
+      toast.error(err?.response?.data?.detail || 'Não foi possível iniciar a reunião.', 'Erro')
+    },
+  })
+
+  const concluirMutation = useMutation({
+    mutationFn: (id: number | string) => clientService.schedule.concluir(id),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['schedule_agendamentos'] })
+      queryClient.invalidateQueries({ queryKey: ['schedule_proxima'] })
+      toast.success('Reunião marcada como Realizada.', 'Agenda SHM')
+    },
+    onError: (err: any) => {
+      toast.error(err?.response?.data?.detail || 'Não foi possível concluir a reunião.', 'Erro')
+    },
+  })
+
+  const rsvpMutation = useMutation({
+    mutationFn: ({ id, status_presenca }: { id: number | string; status_presenca: 'confirmado' | 'recusado' }) =>
+      clientService.schedule.rsvp(id, status_presenca),
+    onSuccess: (_data, vars) => {
+      queryClient.invalidateQueries({ queryKey: ['schedule_agendamentos'] })
+      toast.success(
+        vars.status_presenca === 'confirmado' ? 'Presença confirmada!' : 'Presença recusada.',
+        'RSVP Registrado'
+      )
+    },
+    onError: (err: any) => {
+      toast.error(err?.response?.data?.detail || 'Não foi possível registrar seu RSVP.', 'Erro')
     },
   })
 
@@ -556,6 +602,78 @@ export function SchedulePage() {
                     </button>
                   </>
                 )}
+              </>
+            )}
+
+            {/* Botões GAP-M03: Transições manuais (Empresa) e RSVP (Participante) */}
+            {!isCancelado && item.status !== 'realizado' && (
+              <>
+                {isEmpresa && item.status === 'agendado' && (
+                  <button
+                    type="button"
+                    disabled={iniciarMutation.isPending}
+                    onClick={() => iniciarMutation.mutate(String(item.id))}
+                    className="px-3 py-1.5 rounded-xl bg-amber-50 hover:bg-amber-100 dark:bg-amber-950/40 dark:hover:bg-amber-900/50 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800 font-bold text-xs flex items-center gap-1.5 transition cursor-pointer disabled:opacity-50"
+                    title="Marcar reunião como Em Andamento"
+                  >
+                    <Play className="w-3.5 h-3.5" />
+                    <span>Iniciar</span>
+                  </button>
+                )}
+
+                {isEmpresa && (item.status === 'agendado' || item.status === 'em_andamento') && (
+                  <button
+                    type="button"
+                    disabled={concluirMutation.isPending}
+                    onClick={() => concluirMutation.mutate(String(item.id))}
+                    className="px-3 py-1.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/40 dark:hover:bg-emerald-900/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 font-bold text-xs flex items-center gap-1.5 transition cursor-pointer disabled:opacity-50"
+                    title="Marcar reunião como Realizada"
+                  >
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    <span>Concluir</span>
+                  </button>
+                )}
+
+                {(() => {
+                  const meuPart = item.participantes?.find(
+                    (p) =>
+                      (user?.id && p.usuario === user.id) ||
+                      (user?.email && p.email?.toLowerCase() === user.email.toLowerCase())
+                  )
+                  if (!meuPart) return null
+                  return (
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={rsvpMutation.isPending}
+                        onClick={() => rsvpMutation.mutate({ id: String(item.id), status_presenca: 'confirmado' })}
+                        className={`px-2.5 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1 border transition cursor-pointer disabled:opacity-50 ${
+                          meuPart.status_presenca === 'confirmado'
+                            ? 'bg-emerald-600 text-white border-emerald-600'
+                            : 'bg-white dark:bg-slate-800 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800 hover:bg-emerald-50'
+                        }`}
+                        title="Confirmar presença (RSVP)"
+                      >
+                        <Check className="w-3.5 h-3.5" />
+                        <span>{meuPart.status_presenca === 'confirmado' ? 'Confirmado' : 'Confirmar'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={rsvpMutation.isPending}
+                        onClick={() => rsvpMutation.mutate({ id: String(item.id), status_presenca: 'recusado' })}
+                        className={`px-2.5 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1 border transition cursor-pointer disabled:opacity-50 ${
+                          meuPart.status_presenca === 'recusado'
+                            ? 'bg-rose-600 text-white border-rose-600'
+                            : 'bg-white dark:bg-slate-800 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-800 hover:bg-rose-50'
+                        }`}
+                        title="Recusar presença (RSVP)"
+                      >
+                        <XCircle className="w-3.5 h-3.5" />
+                        <span>{meuPart.status_presenca === 'recusado' ? 'Recusado' : 'Recusar'}</span>
+                      </button>
+                    </div>
+                  )
+                })()}
               </>
             )}
 

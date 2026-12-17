@@ -120,6 +120,24 @@ else:
         }
     }
 
+# Cache Configuration (Redis compartilhado via REDIS_URL com fallback LocMemCache)
+REDIS_URL = os.getenv("REDIS_URL", "").strip()
+if REDIS_URL:
+    CACHES = {
+        "default": {
+            "BACKEND": "django.core.cache.backends.redis.RedisCache",
+            "LOCATION": REDIS_URL,
+            "KEY_PREFIX": "shm",
+        }
+    }
+else:
+    CACHES = {
+        "default": {
+            "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
+            "LOCATION": "shm-local-cache",
+        }
+    }
+
 # Password validation
 AUTH_PASSWORD_VALIDATORS = [
     {"NAME": "django.contrib.auth.password_validation.UserAttributeSimilarityValidator"},
@@ -194,6 +212,9 @@ REST_FRAMEWORK = {
     "DEFAULT_PAGINATION_CLASS": "rest_framework.pagination.PageNumberPagination",
     "PAGE_SIZE": 20,
     "EXCEPTION_HANDLER": "apps.core.exceptions.custom_exception_handler",
+    "DEFAULT_THROTTLE_RATES": {
+        "magic_link": os.getenv("MAGIC_LINK_THROTTLE_RATE", "30/min"),
+    },
 }
 
 # Simple JWT
@@ -209,12 +230,17 @@ SIMPLE_JWT = {
 SPECTACULAR_SETTINGS = {
     "TITLE": "SHM API — Support Hours Manager",
     "DESCRIPTION": "API REST para governança, gestão de clientes e contratos, integridade criptográfica SHA-256, orçamento, execução e aceite de horas técnicas em contratos de suporte.",
-    "VERSION": "2.3.0",
+    "VERSION": "2.6.0",
     "SERVE_INCLUDE_SCHEMA": False,
 }
 
-# Google OAuth Configuration
+# Política de Proxy Reverso confiável para get_client_ip
+USE_X_FORWARDED_FOR = os.getenv("USE_X_FORWARDED_FOR", "True").lower() in ("true", "1", "yes")
+TRUSTED_PROXY_COUNT = max(0, int(os.getenv("TRUSTED_PROXY_COUNT", "1")))
+
+# Google Drive / OAuth Configuration
 GOOGLE_CLIENT_ID = os.getenv("GOOGLE_CLIENT_ID", "")
+GOOGLE_DRIVE_DEFAULT_EMAIL = os.getenv("GOOGLE_DRIVE_DEFAULT_EMAIL", os.getenv("GOOGLE_DRIVE_USER_EMAIL", ""))
 
 # Frontend Base URL
 FRONTEND_URL = os.getenv("FRONTEND_URL", "http://localhost:5173")
@@ -234,3 +260,9 @@ IS_TESTING = "pytest" in sys.modules or any("test" in arg for arg in sys.argv) o
 
 if IS_TESTING:
     EMAIL_BACKEND = "django.core.mail.backends.locmem.EmailBackend"
+    CACHES = {
+        "default": {
+            "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
+            "LOCATION": "shm-test-cache",
+        }
+    }

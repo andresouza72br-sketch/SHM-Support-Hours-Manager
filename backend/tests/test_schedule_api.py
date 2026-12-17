@@ -135,3 +135,141 @@ class TestScheduleAPI:
         assert res.status_code == status.HTTP_200_OK
         assert res.data is not None
         assert res.data["id"] == str(self.agendamento_a.id)
+
+    def test_iniciar_e_concluir_agendamento_manual(self):
+        """GAP-M03: endpoints manuais iniciar (em_andamento) e concluir (realizado)."""
+        # Cliente não pode iniciar
+        self.client.force_authenticate(user=self.gerente_a)
+        res_forbidden = self.client.post(f"/api/v1/schedule/agendamentos/{self.agendamento_a.id}/iniciar/")
+        assert res_forbidden.status_code == status.HTTP_403_FORBIDDEN
+
+        # Técnico inicia -> em_andamento
+        self.client.force_authenticate(user=self.tecnico)
+        res_iniciar = self.client.post(f"/api/v1/schedule/agendamentos/{self.agendamento_a.id}/iniciar/")
+        assert res_iniciar.status_code == status.HTTP_200_OK
+        assert res_iniciar.data["status"] == StatusAgendamento.EM_ANDAMENTO
+
+        # Concluir -> realizado
+        res_concluir = self.client.post(f"/api/v1/schedule/agendamentos/{self.agendamento_a.id}/concluir/")
+        assert res_concluir.status_code == status.HTTP_200_OK
+        assert res_concluir.data["status"] == StatusAgendamento.REALIZADO
+
+        # Concluir novamente -> 400
+        res_repetido = self.client.post(f"/api/v1/schedule/agendamentos/{self.agendamento_a.id}/concluir/")
+        assert res_repetido.status_code == status.HTTP_400_BAD_REQUEST
+
+        from apps.contratos.models import ForensicAuditLog
+        assert ForensicAuditLog.objects.filter(tipo_evento="SCHEDULE_AGENDAMENTO_INICIADO").exists()
+        assert ForensicAuditLog.objects.filter(tipo_evento="SCHEDULE_AGENDAMENTO_REALIZADO").exists()
+
+    def test_rsvp_participante_confirmado_e_recusado(self):
+        """GAP-M03: endpoint manual de RSVP para participantes do agendamento."""
+        from apps.schedule.models import ParticipanteAgendamento, StatusPresenca
+
+        ParticipanteAgendamento.objects.get_or_create(
+            agendamento=self.agendamento_a,
+            email=self.gerente_a.email,
+            defaults={
+                "usuario": self.gerente_a,
+                "nome": "Gerente Alpha",
+            },
+        )
+
+        # Participante confirma presença -> 200
+        self.client.force_authenticate(user=self.gerente_a)
+        res_ok = self.client.post(
+            f"/api/v1/schedule/agendamentos/{self.agendamento_a.id}/rsvp/",
+            {"status_presenca": StatusPresenca.CONFIRMADO},
+            format="json",
+        )
+        assert res_ok.status_code == status.HTTP_200_OK
+        part = self.agendamento_a.participantes.get(usuario=self.gerente_a)
+        assert part.status_presenca == StatusPresenca.CONFIRMADO
+
+        from apps.contratos.models import ForensicAuditLog
+        assert ForensicAuditLog.objects.filter(tipo_evento="SCHEDULE_RSVP_REGISTRADO").exists()
+
+        # Valor inválido -> 400
+        res_inv = self.client.post(
+            f"/api/v1/schedule/agendamentos/{self.agendamento_a.id}/rsvp/",
+            {"status_presenca": "talvez"},
+            format="json",
+        )
+        assert res_inv.status_code == status.HTTP_400_BAD_REQUEST
+
+    def test_filtros_invalidos_retornam_400_em_vez_de_500(self):
+        """GAP-M06: query params malformados em GET /agendamentos/ retornam HTTP 400."""
+        self.client.force_authenticate(user=self.tecnico)
+
+        res_cliente = self.client.get("/api/v1/schedule/agendamentos/?cliente=abc")
+        assert res_cliente.status_code == status.HTTP_400_BAD_REQUEST
+
+        res_data = self.client.get("/api/v1/schedule/agendamentos/?data_inicio_apos=data-invalida")
+        assert res_data.status_code == status.HTTP_400_BAD_REQUEST
+
+    def test_p17_bloqueio_put_delete_e_validacao_patch_serializer(self):
+        """P17.1: PUT e DELETE bloqueados (405); PATCH validado via AtualizarAgendamentoSerializer."""
+        self.client.force_authenticate(user=self.tecnico)
+
+        res_put = self.client.put(
+            f"/api/v1/schedule/agendamentos/{self.agendamento_a.id}/",
+            {"titulo": "Substituir"},
+            format="json",
+        )
+        assert res_put.status_code == status.HTTP_405_METHOD_NOT_ALLOWED
+
+        res_del = self.client.delete(f"/api/v1/schedule/agendamentos/{self.agendamento_a.id}/")
+        assert res_del.status_code == status.HTTP_405_METHOD_NOT_ALLOWED
+
+        # PATCH com duracao_minutos inválida (< 5) -> 400
+        res_patch_inv = self.client.patch(
+            f"/api/v1/schedule/agendamentos/{self.agendamento_a.id}/",
+            {"duracao_minutos": 1},
+            format="json",
+        )
+        assert res_patch_inv.status_code == status.HTTP_400_BAD_REQUEST
+
+    def test_p17_cancelar_autorizacao_e_justificativa_minima(self):
+        """P17.1: cancelar restringe a empresa/organizador (403) e exige motivo >= 5 chars (400)."""
+        # Cliente que não é organizador -> 403
+        self.client.force_authenticate(user=self.gerente_a)
+        res_403 = self.client.post(
+            f"/api/v1/schedule/agendamentos/{self.agendamento_a.id}/cancelar/",
+            {"motivo": "Tentativa sem ser organizador"},
+            format="json",
+        )
+        assert res_403.status_code == status.HTTP_403_FORBIDDEN
+
+        # Empresa com motivo curto (< 5 chars) -> 400
+        self.client.force_authenticate(user=self.tecnico)
+        res_400 = self.client.post(
+            f"/api/v1/schedule/agendamentos/{self.agendamento_a.id}/cancelar/",
+            {"motivo": "abc"},
+            format="json",
+        )
+        assert res_400.status_code == status.HTTP_400_BAD_REQUEST
+
+    def test_p17_google_calendar_atualizar_evento_fallback_nao_workspace(self):
+        """P17.1: atualizar_evento faz retry sem attendees quando recebe HTTP 403 forbiddenForServiceAccounts."""
+        from unittest.mock import MagicMock, patch
+        from apps.schedule.google_service import GoogleCalendarService
+
+        self.agendamento_a.google_event_id = "evt_test_123"
+        self.agendamento_a.save(update_fields=["google_event_id"])
+
+        resp_403 = MagicMock(status_code=403, text="forbiddenForServiceAccounts: attendees delegation required")
+        resp_200 = MagicMock(status_code=200)
+        resp_200.json.return_value = {"id": "evt_test_123", "hangoutLink": "https://meet.google.com/abc-defg-hij"}
+
+        mock_session = MagicMock()
+        mock_session.patch.side_effect = [resp_403, resp_200]
+
+        svc = GoogleCalendarService()
+        with patch.object(svc, "_tem_credenciais_configuradas", return_value=True), \
+             patch.object(svc, "_obter_sessao_autenticada", return_value=mock_session):
+            res = svc.atualizar_evento(self.agendamento_a)
+
+        assert res["success"] is True
+        assert mock_session.patch.call_count == 2
+        segundo_payload = mock_session.patch.call_args_list[1].kwargs["json"]
+        assert "attendees" not in segundo_payload

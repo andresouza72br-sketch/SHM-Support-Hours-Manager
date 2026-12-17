@@ -113,6 +113,18 @@ class Cliente(TimeStampedModel):
         ordering = ["-criado_em"]
         verbose_name = "cliente"
         verbose_name_plural = "clientes"
+        constraints = [
+            models.UniqueConstraint(
+                fields=["cnpj"],
+                condition=models.Q(cnpj__isnull=False) & ~models.Q(cnpj=""),
+                name="uniq_shm_cliente_cnpj_nao_vazio",
+            ),
+            models.UniqueConstraint(
+                fields=["cpf"],
+                condition=models.Q(cpf__isnull=False) & ~models.Q(cpf=""),
+                name="uniq_shm_cliente_cpf_nao_vazio",
+            ),
+        ]
 
     def __str__(self):
         if self.tipo == TipoCliente.PJ:
@@ -130,6 +142,11 @@ class Cliente(TimeStampedModel):
         return None
 
     def clean(self):
+        if isinstance(self.cnpj, str) and not self.cnpj.strip():
+            self.cnpj = None
+        if isinstance(self.cpf, str) and not self.cpf.strip():
+            self.cpf = None
+
         if self.tipo == TipoCliente.PJ:
             if not self.razao_social:
                 raise ValidationError({"razao_social": "Razão social é obrigatória para Pessoa Jurídica."})
@@ -140,6 +157,32 @@ class Cliente(TimeStampedModel):
                 raise ValidationError({"nome_completo": "Nome completo é obrigatório para Pessoa Física."})
             if not self.cpf:
                 raise ValidationError({"cpf": "CPF é obrigatório para Pessoa Física."})
+
+        if self.cnpj:
+            cnpj_digits = re.sub(r"\D", "", self.cnpj)
+            if cnpj_digits:
+                existentes = (
+                    Cliente.objects.exclude(pk=self.pk)
+                    .exclude(cnpj__isnull=True)
+                    .exclude(cnpj="")
+                    .values_list("cnpj", flat=True)
+                )
+                for existente in existentes:
+                    if re.sub(r"\D", "", existente or "") == cnpj_digits:
+                        raise ValidationError({"cnpj": "Já existe um cliente cadastrado com este CNPJ."})
+
+        if self.cpf:
+            cpf_digits = re.sub(r"\D", "", self.cpf)
+            if cpf_digits:
+                existentes = (
+                    Cliente.objects.exclude(pk=self.pk)
+                    .exclude(cpf__isnull=True)
+                    .exclude(cpf="")
+                    .values_list("cpf", flat=True)
+                )
+                for existente in existentes:
+                    if re.sub(r"\D", "", existente or "") == cpf_digits:
+                        raise ValidationError({"cpf": "Já existe um cliente cadastrado com este CPF."})
 
     def save(self, *args, **kwargs):
         self.clean()

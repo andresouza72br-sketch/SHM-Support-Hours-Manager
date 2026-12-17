@@ -66,6 +66,7 @@ class Ciclo(TimeStampedModel):
     aceito_ip = models.GenericIPAddressField("IP de aceite", null=True, blank=True)
     aceito_user_agent = models.TextField("User-Agent de aceite", null=True, blank=True)
     aceito_metodo = models.CharField("método de aceite", max_length=20, default="APP")
+    justificativa_excedente = models.TextField("justificativa de horas excedentes", blank=True, default="")
     anexos_pedido = models.ManyToManyField(
         "pedidos.AnexoPedido",
         blank=True,

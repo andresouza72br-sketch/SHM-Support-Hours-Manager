@@ -16,7 +16,7 @@
         color: #94a3b8;
       }
       @bottom-left {
-        content: "SHM v2.5.0 • Hash SHA-256: " attr(data-hash);
+        content: "SHM v2.6.0 • Cód. Verificação (SHA-256): " attr(data-hash);
         font-family: "Courier New", Courier, monospace;
         font-size: 6.5pt;
         color: #64748b;
@@ -643,9 +643,9 @@
     <div class="seal-title">🛡️ Autenticidade Documental & Trilha Forense Criptográfica</div>
     <p style="font-size: 7pt; color: #64748b;">
       Este extrato é emitido com base no Livro-Razão (Ledger) imutável do SHM conforme a norma ABNT NBR ISO/IEC 27037 e o Art. 158 do CPP.
-      O resumo criptográfico abaixo corresponde ao hash determinístico calculado no momento da geração vetorial deste documento:
+      O Código de Verificação de Conteúdo abaixo corresponde ao SHA-256 canônico (RFC 8785) do snapshot contábil deste documento (distinto do hash SHA-256 do arquivo binário salvo em disco):
     </p>
-    <div class="hash-display">{{ hash_sha256 }}</div>
+    <div class="hash-display">{{ codigo_verificacao|default:hash_sha256 }}</div>
     <div class="seal-meta">
       <span><strong>Emissão:</strong> {{ emitido_em_formatado }} (UTC-3)</span>
       <span><strong>Origem:</strong> {{ origem_descricao }}</span>

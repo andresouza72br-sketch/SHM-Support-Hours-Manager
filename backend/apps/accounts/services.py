@@ -1,6 +1,8 @@
 import logging
+import uuid
 from datetime import timedelta
 from django.conf import settings
+from django.db import transaction
 from django.utils import timezone
 from rest_framework_simplejwt.tokens import RefreshToken
 from apps.accounts.models import User, PasswordlessLoginToken
@@ -179,30 +181,47 @@ class AuthService:
     def verificar_magic_login(token_str: str, ip: str = None, user_agent: str = None) -> tuple[dict | None, int, dict]:
         """
         Valida o token sem senha, aplica auditoria forense (IP/User-Agent),
-        marca como consumido e emite o par de tokens JWT.
+        marca como consumido atomicamente e emite o par de tokens JWT.
         """
         if not token_str:
             return None, 400, {"detail": "Token não informado."}
 
-        token_obj = PasswordlessLoginToken.objects.select_related("user").filter(token=token_str).first()
-        if not token_obj:
+        try:
+            token_uuid = uuid.UUID(str(token_str))
+        except (ValueError, TypeError, AttributeError):
             return None, 404, {"detail": "Token inválido ou não encontrado."}
 
-        if token_obj.usado:
-            data_formatada = token_obj.usado_em.strftime("%d/%m/%Y às %H:%M") if token_obj.usado_em else "data anterior"
-            return None, 409, {"detail": f"Este link seguro de login já foi utilizado em {data_formatada}."}
+        with transaction.atomic():
+            token_obj = (
+                PasswordlessLoginToken.objects.select_for_update()
+                .select_related("user")
+                .filter(token=token_uuid)
+                .first()
+            )
+            if not token_obj:
+                return None, 404, {"detail": "Token inválido ou não encontrado."}
 
-        if token_obj.esta_expirado():
-            return None, 410, {"detail": "Este link de login expirou (validade de 15 minutos). Solicite um novo link."}
+            if token_obj.usado:
+                data_formatada = token_obj.usado_em.strftime("%d/%m/%Y às %H:%M") if token_obj.usado_em else "data anterior"
+                return None, 409, {"detail": f"Este link seguro de login já foi utilizado em {data_formatada}."}
 
-        agora = timezone.now()
-        token_obj.usado = True
-        token_obj.usado_em = agora
-        token_obj.ip_origem = ip
-        token_obj.user_agent = user_agent
-        token_obj.save(update_fields=["usado", "usado_em", "ip_origem", "user_agent"])
+            if token_obj.esta_expirado():
+                return None, 410, {"detail": "Este link de login expirou (validade de 15 minutos). Solicite um novo link."}
 
-        user = token_obj.user
+            user = token_obj.user
+            if not user.is_active:
+                return None, 403, {
+                    "detail": "Este usuário encontra-se inativo no sistema SHM. Contate o suporte.",
+                    "code": "user_inactive",
+                }
+
+            agora = timezone.now()
+            token_obj.usado = True
+            token_obj.usado_em = agora
+            token_obj.ip_origem = ip
+            token_obj.user_agent = user_agent
+            token_obj.save(update_fields=["usado", "usado_em", "ip_origem", "user_agent"])
+
         refresh = RefreshToken.for_user(user)
         return {
             "access": str(refresh.access_token),

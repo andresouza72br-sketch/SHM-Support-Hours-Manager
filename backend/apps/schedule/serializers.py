@@ -129,6 +129,15 @@ class CriarAgendamentoSerializer(serializers.Serializer):
     google_meet_link = serializers.CharField(required=False, allow_blank=True, allow_null=True)
 
 
+class AtualizarAgendamentoSerializer(serializers.Serializer):
+    titulo = serializers.CharField(max_length=150, required=False, allow_blank=False)
+    descricao = serializers.CharField(required=False, allow_blank=True)
+    data_inicio = serializers.DateTimeField(required=False)
+    data_fim = serializers.DateTimeField(required=False, allow_null=True)
+    duracao_minutos = serializers.IntegerField(required=False, min_value=5, max_value=480)
+    google_meet_link = serializers.CharField(required=False, allow_blank=True, allow_null=True)
+
+
 class ConfiguracaoScheduleSerializer(serializers.Serializer):
     calendar_id = serializers.CharField()
     google_subscribe_url = serializers.SerializerMethodField()

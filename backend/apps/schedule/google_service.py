@@ -332,7 +332,30 @@ class GoogleCalendarService:
                 return {
                     "success": True,
                     "google_event_id": data.get("id"),
-                    "google_meet_link": data.get("hangoutLink"),
+                    "google_meet_link": data.get("hangoutLink") or agendamento.google_meet_link,
+                }
+            elif resp.status_code == 403 and (
+                "attendees" in resp.text.lower()
+                or "delegation" in resp.text.lower()
+                or "forbiddenforserviceaccounts" in resp.text.lower()
+            ):
+                # Fallback resiliente para contas Google não-Workspace (sem delegação para attendees)
+                payload_fallback = dict(payload)
+                payload_fallback.pop("attendees", None)
+                participantes_txt = ", ".join(p.nome for p in agendamento.participantes.all()) if hasattr(agendamento, "participantes") else ""
+                if participantes_txt:
+                    payload_fallback["description"] = f"{payload_fallback.get('description', '')}\nParticipantes: {participantes_txt}".strip()
+                fb_resp = session.patch(url, json=payload_fallback, timeout=10)
+                if fb_resp.status_code in (200, 201):
+                    fb_data = fb_resp.json()
+                    return {
+                        "success": True,
+                        "google_event_id": fb_data.get("id"),
+                        "google_meet_link": fb_data.get("hangoutLink") or agendamento.google_meet_link,
+                    }
+                return {
+                    "success": False,
+                    "erro": f"HTTP {fb_resp.status_code}: {fb_resp.text}",
                 }
             else:
                 return {

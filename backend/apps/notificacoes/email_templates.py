@@ -1,22 +1,35 @@
 """
 Templates e renderizadores HTML para notificações transacionais do SHM.
 """
+import html
+
 
 def renderizar_email_transacional(assunto: str, mensagem_texto: str, link_final: str = None, cta_texto: str = None, rodape_texto: str = None) -> str:
     """
-    Renderiza o layout HTML responsivo e com identidade visual do SHM para e-mails transacionais.
+    Renderiza o layout HTML responsivo e com identidade visual do SHM para e-mails transacionais,
+    com escape HTML contra XSS e rodapé dinâmico conforme o tipo de link.
     """
+    assunto_safe = html.escape(str(assunto or ""))
+    mensagem_safe = html.escape(str(mensagem_texto or ""))
+
     cta_html = ""
     if cta_texto and link_final:
+        link_safe = html.escape(str(link_final), quote=True)
+        cta_safe = html.escape(str(cta_texto))
         cta_html = f"""
         <div style="margin: 28px 0; text-align: center;">
-            <a href="{link_final}" style="background: linear-gradient(135deg, #4f46e5 0%, #7c3aed 100%); color: #ffffff; padding: 14px 28px; text-decoration: none; border-radius: 12px; font-weight: 800; font-size: 14px; display: inline-block; box-shadow: 0 4px 14px rgba(79, 70, 229, 0.35);">
-                {cta_texto} &rarr;
+            <a href="{link_safe}" style="background: linear-gradient(135deg, #4f46e5 0%, #7c3aed 100%); color: #ffffff; padding: 14px 28px; text-decoration: none; border-radius: 12px; font-weight: 800; font-size: 14px; display: inline-block; box-shadow: 0 4px 14px rgba(79, 70, 229, 0.35);">
+                {cta_safe} &rarr;
             </a>
         </div>
         """
 
-    rodape = rodape_texto or "Validade do link de ação: 7 dias a partir da emissão."
+    if rodape_texto:
+        rodape = html.escape(str(rodape_texto))
+    elif link_final and any(marker in str(link_final) for marker in ("/magic-link", "/aprovar", "/aceitar")):
+        rodape = "Validade do link de ação: 7 dias a partir da emissão."
+    else:
+        rodape = "Mensagem automática do sistema SHM — não responda a este e-mail."
 
     return f"""
     <!DOCTYPE html>
@@ -38,8 +51,8 @@ def renderizar_email_transacional(assunto: str, mensagem_texto: str, link_final:
             <div class="header">
                 <span class="brand">⚡ SHM - Support Hours Manager</span>
             </div>
-            <h2 class="title">{assunto}</h2>
-            <div class="body-text">{mensagem_texto}</div>
+            <h2 class="title">{assunto_safe}</h2>
+            <div class="body-text">{mensagem_safe}</div>
             {cta_html}
             <div class="footer">
                 Este é um e-mail de notificação segura emitido automaticamente pela plataforma SHM.<br>
